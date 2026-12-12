@@ -6,12 +6,13 @@ of valuing too low.
 
 ## Run (one command)
 ```bash
-make run          # Docker: build, 49 tests, full backtest, then price 400 sample bonds (27 s measured, 3 min allowed)
+make run          # Docker: build, 53 tests, simulated backtest, then price 400 sample bonds (27 s measured, 3 min allowed)
 make run SEED=7   # same, on a market never used during development
+make real         # backtest on real US bond trades, six separate years
 make value DATA=/path/to/folder   # price your own bonds
 ```
-Without Docker (needs [uv](https://docs.astral.sh/uv/)): `make local-test`, `make local-run`, `make local-value DATA=...`.
-Results go to `reports/`: `report.md` (tables), `metrics.json`, `valuations.csv` (one row per bond).
+Without Docker (needs [uv](https://docs.astral.sh/uv/)): `make local-test`, `make local-run`, `make local-real`, `make local-value DATA=...`.
+Results go to `reports/`: `report.md` (tables), `metrics.json`, `valuations.csv` (one row per bond), `real_data.md`.
 
 ## Price your own data
 Put three CSV files in one folder. [data/sample](data/sample) is a working example.
@@ -37,7 +38,8 @@ bonds.csv, trades.csv, curve.csv                 or   simulate.make_market(seed)
         features: what was known the day before (no look-ahead)
                               │
         engine.fit:  train days 20-150 │ calibrate 150-200 │ then adjust daily
-          LightGBM quantiles of the spread ─> conformal offset per liquidity tier
+          start from the last trade, moved with its peers ─> LightGBM predicts the correction
+          ─> conformal offset by days silent
                               │
         price = government curve + spread  │  90% range  │  lending value at q* = c_under/(c_under+c_over)
                               │
@@ -49,53 +51,84 @@ bonds.csv, trades.csv, curve.csv                 or   simulate.make_market(seed)
 | `curve.py`, `pricing.py` | Nelson-Siegel curve; cash flows, accrued interest, price from spread and back |
 | `simulate.py`, `data_io.py` | synthetic market; reading and checking CSV files |
 | `features.py`, `model.py` | point-in-time features; LightGBM quantiles that never cross |
-| `conformal.py` | calibrated ranges per tier, and the daily adjustment |
+| `conformal.py` | calibrated ranges by days silent, and the daily adjustment |
 | `decision.py` | critical fractile and the asymmetric loss |
-| `engine.py`, `pipeline.py` | the one engine behind both commands; backtest and report |
+| `engine.py` | the one engine behind every command |
+| `pipeline.py`, `real_data.py` | simulated backtest; backtest on real trades |
 
-## Results
-Average of 10 fresh seeds (201-210), each with 400 bonds and 250 days, tested on the last 50 days. The only setting tuned
-by search, the size of the daily adjustment, was chosen on other seeds (101-106). The crash widens spreads on day 225.
-Data is synthetic, so errors are measured against the hidden true price. Lower is better except for coverage.
+## Results on real trades
+1.5 million bond-days of **real US corporate bond trades** ([OSBAP](data/real/README.md), built from FINRA TRACE): 2,000 random bonds
+in each of six one-year windows, tested on the last 73 days of each. The day before a bond trades, we forecast its spread, then compare with what it really traded at.
+The design was fixed using 2018 only; the six periods below were then run once. Rebuild the table with `make real` (about a minute).
 
-**The actual problem: bonds that have not traded.** Every bond is quoted every fifth day, grouped by how long it has been silent.
+**Five ordinary years, 2021 to 2025 (average)**
 
-| silent for | error, ours (bp) | error, last trade (bp) | 90% range covers | lending loss, ours | lending loss, last spread |
-|---|---|---|---|---|---|
-| 0-7 days | 4.4 | 4.8 | 94% | 0.29 | 0.41 |
-| 8-30 days | 8.5 | 12.2 | 97% | 0.57 | 1.03 |
-| over 30 days | **11.2** | 20.9 | 99% | **0.84** | 2.07 |
-| never traded | **12.3** | 29.4 (rating average) | 100% | **1.16** | 5.65 |
+| days silent | error, ours (bp) | last trade | last trade + peers | 90% range covers | frozen range covers | lending loss, ours | lending loss, last trade |
+|---|---|---|---|---|---|---|---|
+| 0-7 days | **7.3** | 7.3 | 7.4 | 90.2% | 87.6% | **0.81** | 1.09 |
+| 8-30 days | **17.8** | 18.9 | 19.3 | 90.6% | 88.8% | **2.19** | 3.49 |
+| over 30 days | **31.5** | 34.9 | 37.4 | 91.5% | 90.7% | **3.74** | 7.18 |
+| all | **7.7** | 7.8 | 7.9 | 90.2% | 87.6% | **0.86** | 1.19 |
 
-Ranges are built to cover the next *trade*, which is noisier than the true price, so they over-cover here.
+**COVID crash, test period March to May 2020**
+
+| days silent | error, ours (bp) | last trade | last trade + peers | 90% range covers | frozen range covers | lending loss, ours | lending loss, last trade |
+|---|---|---|---|---|---|---|---|
+| 0-7 days | **47.1** | 47.6 | 47.2 | 85.5% | 56.7% | **4.77** | 6.08 |
+| 8-30 days | **89.0** | 112.7 | 90.9 | 80.5% | 44.7% | **11.47** | 23.32 |
+| over 30 days | **126.2** | 204.9 | 128.3 | 78.5% | 44.4% | **16.96** | 48.86 |
+| all | **49.1** | 50.9 | 49.3 | 85.3% | 56.2% | **5.09** | 6.98 |
+
+- **The range holds on real data:** 90% ranges covered between 89.7% and 90.7% of trades in every ordinary year. In the COVID
+  crash they covered 85%, against 56% without the daily adjustment.
+- **The price helps when the last trade is old.** For bonds silent over 30 days we beat the last trade in all six periods. For a bond
+  that traded this week, the last trade is already as good as our estimate.
+- **Most of the COVID gain comes from moving the last trade with its peers;** the model adds a little on top.
+- Lending loss is per 100 face, when valuing 1 point too high costs 5 and 1 point too low costs 1.
+
+We found no complete, free set of Indian corporate bond trades. This source has no ratings or coupons, so bonds are grouped by their
+earlier spread level, and errors are in spread rather than price.
+
+## Results on simulated markets
+Simulation adds what real data cannot: a known true price, and bonds that never trade. Average of 10 fresh seeds (301-310), each
+with 400 bonds and 250 days, tested on the last 50. In the crash version, spreads jump on day 225.
+
+**Every bond quoted every fifth day, scored against the hidden true price (calm market)**
+
+| silent for | error, ours (bp) | error, last trade (bp) | lending loss, ours | lending loss, last spread |
+|---|---|---|---|---|
+| 0-7 days | 4.5 | 4.8 | 0.26 | 0.42 |
+| 8-30 days | 9.1 | 11.4 | 0.52 | 1.07 |
+| over 30 days | **12.9** | 22.6 | **0.90** | 2.30 |
+| never traded | **12.1** | 42.4 (rating average) | **0.97** | 8.81 |
 
 **90% range against the next trade (worst and best seed in brackets)**
 
 | method | calm | crash, whole test | crash, from day 5 after it |
 |---|---|---|---|
-| raw LightGBM | 87.4% | 77.0% | 71.4% |
-| conformal, frozen | 89.7% [86.0, 93.8] | 79.6% | 74.4% |
-| **conformal, adjusted daily** | **90.0% [89.0, 90.6]** | **87.6%** | **91.2% [87.8, 93.8]** |
+| raw LightGBM | 84.7% | 71.0% | 62.7% |
+| conformal, frozen | 89.7% | 76.6% | 69.4% |
+| **conformal, adjusted daily** | **89.9% [89.3, 90.5]** | **87.3%** | **91.8% [87.9, 93.9]** |
 
-**Lending loss per 100 face** (valuing 1 point too high costs 5, too low costs 1)
+**Lending loss per 100 face**
 
 | lend at | calm | crash |
 |---|---|---|
-| last traded price | 0.782 | 1.296 |
-| last spread on today's curve | 0.365 | 0.944 |
-| model median | 0.352 | 0.719 |
-| raw q* quantile | **0.228** | 0.508 |
-| frozen conformal q* | 0.235 | 0.503 |
-| **daily-adjusted q*** (used) | 0.238 | **0.484** |
+| last traded price | 0.872 | 1.463 |
+| last spread on today's curve | 0.395 | 1.033 |
+| model median | 0.328 | 0.704 |
+| raw q* quantile | **0.207** | 0.520 |
+| frozen conformal q* | 0.210 | 0.513 |
+| **daily-adjusted q*** (used) | 0.216 | **0.482** |
 
-Honest reading: most of the saving comes from lending at the q* quantile instead of the median (32% lower loss). Calibration
-does not lower the loss in a calm market (4% worse than the raw quantile) and helps in a crash (5% better). What it buys is
-a range you can trust: for illiquid bonds, 90% ranges cover 90% of trades, against 76% for the raw model.
+Honest reading: most of the saving comes from lending at the q* quantile instead of the median (34% lower loss). Calibration does not
+lower the loss in a calm market (5% worse than the raw quantile) and helps in a crash (7% better). What it buys is a range you can trust.
 
 ## Limitations
-- **Synthetic data.** This shows the method works when the truth is known, not what it would earn on real Indian bonds.
-- **The first days of a crash are not covered.** The daily adjustment reacts to misses, so it cannot see a jump coming. In a
-  separate check, recovery took about 20-30 days when errors doubled overnight and 40 or more when they tripled.
-- **Trades are random in time here.** Real trades cluster around news, so traded days may not represent quiet ones.
+- **US trades, not Indian,** and spreads, not full prices, in the real-data test.
+- **A forecast is scored only when a bond trades.** If bonds trade because of news, quiet days may behave differently.
+- **The first days of a crash are not covered.** The daily adjustment reacts to misses, so it cannot see a jump coming. In a separate
+  check, recovery took about 20-30 days when errors doubled overnight and 40 or more when they tripled.
+- **Coverage is calibrated by days silent, not by liquidity tier.** In simulation the illiquid tier as a whole gets 84%, not 90%.
 - **Conventions:** fixed coupons, ACT/365F, calendar-month coupon dates; no holidays, options, floating or amortising bonds.
 - Same seed and machine type give a byte-identical `metrics.json`; Intel and ARM can differ in the last decimals.

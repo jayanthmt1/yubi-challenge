@@ -2,13 +2,14 @@
 import math
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from illiquid import conformal as cf
-from illiquid import data_io, engine, features
+from illiquid import data_io, engine, features, real_data
 from illiquid.simulate import make_market
 
 
@@ -129,3 +130,34 @@ def test_cli_reports_bad_folder_without_a_traceback(tmp_path):
     r = subprocess.run([sys.executable, "-m", "illiquid", "value", "--data", str(tmp_path)], capture_output=True, text=True,
                        env={"PYTHONPATH": "src"})
     assert r.returncode == 2 and r.stderr.startswith("error:") and "Traceback" not in r.stderr
+
+
+# ---- starting point and real trades
+def test_forecast_starts_from_the_bonds_own_last_trade_moved_with_its_peers(small_features):
+    f = small_features[small_features.never_traded == 0].dropna(subset=["anchor", "last_spread"])
+    np.testing.assert_allclose(f.anchor, f.last_spread + f.peer_move, atol=1e-12)
+
+
+def test_never_traded_bond_starts_from_its_issuer_or_rating_group(small_features):
+    f = small_features[(small_features.never_traded == 1) & small_features.index_level.notna()]
+    assert len(f) and (f.silence == features.SILENCE[2]).all()
+    np.testing.assert_allclose(f.anchor, f.index_level + f.issuer_basis.fillna(0), atol=1e-12)
+
+
+def test_real_data_score_hand_example():
+    # traded at 200bp, duration 5. Model 210 -> values 0.5 too low (cost 1). Last trade 180 -> 1.0 too high (cost 5)
+    r = pd.DataFrame(dict(bond=[1], actual=[200.0], model=[210.0], last_trade=[180.0], last_trade_moved_with_peers=[190.0],
+                          lend=[220.0], lo=[190.0], hi=[230.0], lo_frozen=[205.0], hi_frozen=[215.0], duration=[5.0]))
+    s = real_data.score(r, 1.0, 5.0)
+    assert s["loss_model"] == pytest.approx(0.5) and s["loss_last_trade"] == pytest.approx(5.0) and s["loss_lend"] == pytest.approx(1.0)
+    assert (s["error_model"], s["error_last_trade"], s["coverage"], s["coverage_frozen"]) == (10, 20, 1, 0)
+
+
+def test_shipped_real_data_is_complete():
+    names = [p.name[:-10] for p in Path("data/real").glob("*_bonds.csv")]
+    assert len(names) == 6
+    for n in names:
+        bonds, trades, _ = real_data.load(Path("data/real"), n)
+        assert len(bonds) == 2000 and trades.bond_id.isin(bonds.bond_id).all()
+        assert trades.day.between(0, real_data.N_DAYS - 1).all() and trades.observed_spread.notna().all()
+        assert not trades.duplicated(["day", "bond_id"]).any()

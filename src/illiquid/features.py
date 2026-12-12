@@ -3,9 +3,10 @@
 Trick to keep it simple and leak-free: build "as of end of day t" matrices from trades, then a query
 on day d reads column t = d - 1.
 
-Target is the observed spread's *basis to the rating index*: y - anchor, where anchor = rating-index
-level at d-1. The anchor is known at query time, so quantiles of the basis + anchor = quantiles of the
-spread. It stops trees (which cannot extrapolate) from failing when the whole market level shifts."""
+The model predicts only a correction to the anchor: the bond's own last spread, moved by as much as its rating
+group has moved since. A bond that never traded starts from its issuer's other bonds, or else its rating group.
+The anchor is known the day before, so quantiles of the correction + anchor = quantiles of the spread, and trees
+(which cannot extrapolate) keep working when the whole market shifts."""
 from datetime import timedelta
 
 import numpy as np
@@ -15,6 +16,7 @@ from illiquid.simulate import BASE_DATE, RATINGS, SECTORS, TIERS, rating_code
 
 INDEX_WINDOW = 5  # days in the trailing rating-index window
 DAYS_CAP = 60  # days_since_last_trade is capped here
+SILENCE = ("0-7 days", "8-30 days", "over 30 days")  # ranges are calibrated separately for each; never traded = last
 FEATURES = ["rating", "sector", "tier", "tenor", "coupon", "log_size", "days_since_last",
             "never_traded", "last_basis", "peer_move", "issuer_basis", "index_level"]
 
@@ -92,7 +94,7 @@ def build_features(bonds: pd.DataFrame, trades: pd.DataFrame, n_days: int, queri
     out = pd.DataFrame({
         "day": d, "bond_id": b, "tier_name": bonds.liquidity_tier.to_numpy()[b],
         "y": rows.observed_spread.to_numpy(), "clean_price": rows.clean_price.to_numpy(),
-        "anchor": index_level,
+        "silence": np.select([traded & (d - ld <= 7), traded & (d - ld <= 30)], SILENCE[:2], SILENCE[2]),
         "last_spread": np.where(traded, S[b, tt], np.nan),
         "last_price": np.where(traded, P[b, tt], np.nan),
         "rating": r_of_trade, "sector": sector[b], "tier": tier[b],
@@ -106,15 +108,16 @@ def build_features(bonds: pd.DataFrame, trades: pd.DataFrame, n_days: int, queri
         "issuer_basis": np.where(ok, issuer_basis[b, tt], np.nan),
         "index_level": index_level,
     })
+    out["anchor"] = out.index_level + out.last_basis.fillna(out.issuer_basis).fillna(0.0)
     return out
 
 
 def bucket_median_baseline(df: pd.DataFrame, window: int = 60) -> np.ndarray:
     """Matrix baseline: median observed spread of the same rating x tenor-bucket (<2y, 2-5y, 5y+)
-    over trades in the trailing `window` days (strictly before the query day). Falls back to the anchor."""
+    over trades in the trailing `window` days (strictly before the query day). Falls back to the rating index."""
     cell = df.rating.to_numpy() * 3 + np.digitize(df.tenor.to_numpy(), [2, 5])
     day, y = df.day.to_numpy(), df.y.to_numpy()
-    out = df.anchor.to_numpy().copy()
+    out = df.index_level.to_numpy().copy()
     for d in np.unique(day):
         past = (day >= d - window) & (day < d)
         med = pd.Series(y[past]).groupby(cell[past]).median()

@@ -8,7 +8,7 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-install-project
 COPY src ./src
 COPY tests ./tests
-COPY data/sample ./data/sample
+COPY data ./data
 # fail the build if any test fails
 RUN uv run --frozen pytest -q
 CMD ["uv", "run", "--frozen", "python", "-m", "illiquid", "run"]

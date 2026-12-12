@@ -1,10 +1,10 @@
-"""CLI: `python -m illiquid run | value | simulate` (add -h for options)."""
+"""CLI: `python -m illiquid run | real | value | simulate` (add -h for options)."""
 import argparse
 import time
 
 from pathlib import Path
 
-from illiquid import data_io, engine, pipeline
+from illiquid import data_io, engine, pipeline, real_data
 from illiquid.simulate import make_market
 
 
@@ -19,6 +19,9 @@ def main() -> None:
     v.add_argument("--out", default="reports/valuations.csv")
     v.add_argument("--c-over", type=float, default=pipeline.C_OVER, help="cost per point of valuing too high")
     v.add_argument("--c-under", type=float, default=pipeline.C_UNDER, help="cost per point of valuing too low")
+    x = sub.add_parser("real", help="backtest on real US corporate bond trades")
+    x.add_argument("--data", default="data/real")
+    x.add_argument("--out", default="reports/real_data.md")
     s = sub.add_parser("simulate", help="write a simulated market in the same CSV format")
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--out", required=True)
@@ -27,6 +30,11 @@ def main() -> None:
     t0 = time.perf_counter()
     if args.cmd == "run":
         pipeline.run(seed=args.seed, out_dir=args.out)
+    elif args.cmd == "real":
+        text = real_data.render(real_data.run(args.data))
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text)
+        print(text[text.index("## average"):] + f"\nall years -> {args.out}")
     elif args.cmd == "simulate":
         data_io.write_market(make_market(args.seed), args.out)
     else:

@@ -33,21 +33,21 @@ def prices(m, bond_ids, days, spreads) -> np.ndarray:
 class Engine:
     models: dict
     tau: float  # spread quantile to lend at
-    static: dict  # {key: {tier: (offset, source)}}, frozen after the calibration window
-    online: dict  # {key: {tier: array by day}}, adjusted daily from past misses
+    static: dict  # {key: {silence group: (offset, source)}}, frozen after the calibration window
+    online: dict  # {key: {silence group: array by day}}, adjusted daily from past misses
     n_train: int
     n_cal: int
 
     def predict(self, rows: pd.DataFrame) -> pd.DataFrame:
-        """Raw spread quantiles = model's basis quantiles + the rating index known the day before."""
+        """Raw spread quantiles = model's correction quantiles + the anchor known the day before."""
         return model.predict_quantiles(self.models, rows[features.FEATURES]).add(rows.anchor.to_numpy(), axis=0)
 
     def _offset(self, key, rows, online: bool):
-        tiers = rows.tier_name.to_numpy()
+        groups = rows.silence.to_numpy()
         if not online:
-            return conformal.offsets_for(tiers, self.static[key])
+            return conformal.offsets_for(groups, self.static[key])
         path = self.online[key]
-        return np.array([path.get(t, path[conformal.POOLED])[d] for t, d in zip(tiers, rows.day)])
+        return np.array([path.get(t, path[conformal.POOLED])[d] for t, d in zip(groups, rows.day)])
 
     def intervals(self, p, rows, online: bool = True) -> dict:
         """{alpha: (lo, hi)} in spread space, nested, always containing the point estimate."""
@@ -76,11 +76,11 @@ def fit(f: pd.DataFrame, n_days: int, q_star: float, seed: int) -> Engine:
     p, y = eng.predict(held), held.y.to_numpy()
     scores = {a: conformal.cqr_scores(p[a / 2].to_numpy(), p[1 - a / 2].to_numpy(), y) for a in ALPHAS}
     scores[TAU] = y - p[tau].to_numpy()  # one-sided
-    days, tiers = held.day.to_numpy(), held.tier_name.to_numpy()
+    days, groups = held.day.to_numpy(), held.silence.to_numpy()
     for key, s in scores.items():
         alpha = q_star if key == TAU else key
-        eng.static[key] = conformal.group_offsets(s[cal], tiers[cal], alpha)
-        eng.online[key] = conformal.track_offsets(s, days, tiers, alpha, eng.static[key], w["t2"], n_days)
+        eng.static[key] = conformal.group_offsets(s[cal], groups[cal], alpha)
+        eng.online[key] = conformal.track_offsets(s, days, groups, alpha, eng.static[key], w["t2"], n_days)
     return eng
 
 

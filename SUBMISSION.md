@@ -5,7 +5,7 @@
 **Target Commit Hash:** sent with the submission (a commit cannot contain its own hash)
 
 ## 1. Problem Definition
-Most Indian corporate bonds trade rarely, yet lenders need a value today. The last price may be months old. We need a fair price, an honest range around it, and a number a lender can act on.
+Most Indian corporate bonds trade rarely, yet lenders need a value today. The last price may be months old. We need a fair price, an honest range, and a number a lender can act on.
 
 ## 2. Solution Approach with use case
 A lender is offered a bond that last traded 100 days ago.
@@ -16,16 +16,17 @@ A lender is offered a bond that last traded 100 days ago.
 **Key trade-off:** valuing too high costs more than valuing too low. With a 5:1 cost ratio, the best value is the 1/(1+5) = 17th percentile of the price, not the middle (the newsvendor rule).
 
 ## 3. User Interface Design
-Command line and CSV, so it fits a lender's existing batch process. A bad cell is reported by file and line.
+Command line and CSV, to fit a lender's batch process. Bad cells are reported by file and line.
 
 ## 4. System Architecture & Technical Approach
 Price = cash flows discounted at the government curve + credit spread. The curve is observed, so we predict only the spread.
 - **Features** use only trades before the valuation day: rating, sector, maturity, days silent, last spread, the issuer's other bonds, and how peers moved since.
-- **LightGBM quantile regression** predicts the spread relative to its rating average. Trees cannot extrapolate, so this keeps them valid when the whole market moves. It is fast on small tabular data.
-- **Conformal calibration** per liquidity tier corrects the ranges. After each day, ranges widen if they missed too often and tighten if too rarely.
+- **Starting point:** the bond's last spread, moved by as much as its peers have moved since.
+- **LightGBM quantile regression** predicts only the correction to that. Trees cannot extrapolate, so this keeps them valid when the market moves.
+- **Conformal calibration** by days silent corrects the ranges. After each day, ranges widen if they missed too often and tighten if too rarely.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-49 tests check that:
+53 tests check that:
 - price falls as spread rises, and converting price to spread and back is exact
 - low ≤ price ≤ high, and higher confidence is never narrower
 - corrupting future trades changes no earlier feature or range
@@ -35,27 +36,28 @@ Price = cash flows discounted at the government curve + credit spread. The curve
 The run is single-threaded by design, for reproducibility.
 
 ## 6. Empirical Benchmarks & Performance Metrics
-Synthetic market with a hidden true price: 10 fresh seeds, 400 bonds, 250 days, last 50 tested. The adjustment size was tuned on separate seeds.
+**Real US corporate bond trades** (OSBAP/TRACE): six one-year windows, 2,000 random bonds each, tested on the last 73 days. I found no complete, free Indian set. Design fixed on 2018, then each window run once.
 
-| | Ours | Baseline |
+| | 2021–2025 | COVID crash |
 |---|---|---|
-| Error, silent over 30 days | 11.2 bp | 20.9 bp (last trade) |
-| Error, never traded | 12.3 bp | 29.4 bp (rating average) |
-| 90% range coverage, calm | 90.0% | 87.4% (raw model) |
-| Coverage from day 5 after a crash | 91.2% | 74.4% (frozen calibration) |
-| Lending loss per 100, calm | 0.238 | 0.352 (median), 0.782 (last price) |
+| 90% range covers | 90.2% | 85.3% |
+| Same, without daily adjustment | 87.6% | 56.2% |
+| Error, silent over 30 days: ours / last trade | 31.5 / 34.9 bp | 126 / 205 bp |
+| Lending loss per 100, all bonds: ours / last trade | 0.86 / 1.19 | 5.09 / 6.98 |
 
-`make run` takes 27 s. Pricing 400 bonds takes 3 s.
+**Simulated** (10 fresh seeds, hidden true price): never-traded bonds, error 12.1 bp against 42.4 bp for the rating average.
+
+`make run` takes about 30 s, `make real` about a minute.
 
 ## 7. Trade-Off Analysis & Scalability Limits
-- **Calibration buys trust, not profit.** It raises loss 4% in calm markets and cuts it 5% in a crash. Most of the saving comes from choosing the right quantile.
-- **Reaction speed against width:** faster adjustment recovers sooner but gives wider ranges. The first crash days stay uncovered.
+- **Calibration buys trust, not profit.** In simulation it raises loss 5% in calm markets and cuts it 7% in a crash. Most of the saving comes from choosing the right quantile.
+- **Speed against width:** faster adjustment recovers sooner but widens ranges. The first crash days stay uncovered.
 - **At 10× (4,000 bonds, 192,000 trades)** a run takes 37 s, of which 23 s converts trade prices to spreads one at a time. Fix: store each spread when its trade arrives, then vectorise pricing.
-- **Main limit:** the data is synthetic. Real trades cluster around news.
+- **Limits:** tested on US trades, not Indian. For a bond that traded this week, the last price is already as good as ours.
 
 ## 8. AI Assistance Audit Log
 **Tool:** Claude Code (Anthropic) wrote most of the code, tests and documentation, working from my choice of problem and lending-decision approach.
 
-**Flaw 1, wrong assumption:** the assistant wrote a test expecting ranges to recover within 10 days after errors tripled overnight. It failed, and a first "fix" that only moved the window failed again in the Docker build. **Diagnosis:** each daily step is limited, so recovery time grows with the shock. Measured over 40 runs, doubling takes about 20–30 days and tripling 40 or more. **Fix:** test a doubling over a fair window and document the limit.
+**Flaw 1, subtle design bug:** the assistant's model rebuilt each spread from its rating group and underused the bond's own last trade. Simulation hid this. On real 2018 trades it lost to the last trade for recently traded bonds (13.0 against 10.3 bp). **Fix:** start from the last trade moved with its peers and predict only the correction. Error fell to 10.3 bp and ranges became 30% narrower.
 
-**Flaw 2, missing requirement:** the first version scored only bonds that had traded and could not price outside data, so it never tested the real problem. **Fix:** CSV input, and a separate test of every bond grouped by days silent.
+**Flaw 2, wrong assumption:** a test expected ranges to recover within 10 days after errors tripled. It failed. **Diagnosis:** daily steps are limited, so recovery grows with the shock: 20–30 days for a doubling, 40 or more for a tripling. **Fix:** test a doubling and document the limit.

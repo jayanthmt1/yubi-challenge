@@ -35,7 +35,7 @@ def quiet_bonds(m, eng, n_days: int, first_day: int) -> dict:
     med, (lo, hi) = p[0.5].to_numpy(), eng.intervals(p, q)[0.1]
     ids, days = q.bond_id.to_numpy(), q.day.to_numpy()
     true = m.true_spread(days, ids)
-    carry = np.where(q.last_spread.isna(), q.anchor, q.last_spread)  # never traded -> rating index
+    carry = np.where(q.last_spread.isna(), q.index_level, q.last_spread)  # never traded -> rating index
     V = prices(m, ids, days, true)
     L = {"last_spread_repriced": prices(m, ids, days, carry), "model_median": prices(m, ids, days, med),
          "lending_value": prices(m, ids, days, eng.lending_spread(p, q))}
@@ -67,7 +67,7 @@ def run_scenario(seed: int, n_bonds: int, n_days: int, shock_day: int | None) ->
     tier_masks = {t: tiers_test == t for t in TIERS}
 
     # ---- 1. point estimate vs baselines (bp)
-    last_carry = np.where(np.isnan(test.last_spread), test.anchor, test.last_spread)
+    last_carry = np.where(np.isnan(test.last_spread), test.index_level, test.last_spread)
     preds = {"model_median": med, "last_trade_carry": last_carry, "rating_tenor_bucket": test.baseline_bucket.to_numpy()}
     mae = {name: {"vs_observed": _mae(p, ytest), "vs_true": _mae(p, ytrue),
                   "vs_true_by_tier": {t: _mae(p[k], ytrue[k]) for t, k in tier_masks.items()}}
@@ -172,7 +172,7 @@ def render_report(M: dict) -> str:
         L.append(_table(["method", "vs observed", "vs true", "true: liquid", "true: medium", "true: illiquid"],
                         [[k, v["vs_observed"], v["vs_true"], *[v["vs_true_by_tier"][t] for t in TIERS]]
                          for k, v in S["mae_bp"].items()]))
-        for key, name in (("coverage_online", "conformal by tier, adjusted daily (used)"), ("coverage_static", "conformal by tier, frozen"),
+        for key, name in (("coverage_online", "conformal by days silent, adjusted daily (used)"), ("coverage_static", "conformal by days silent, frozen"),
                           ("coverage_raw_lgbm", "raw LightGBM quantiles (uncalibrated)")):
             L.append(f"\n### Interval coverage: {name}\n")
             rows = []
