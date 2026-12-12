@@ -4,6 +4,17 @@ Prices bonds that rarely trade. For each bond it gives a **price**, a **90% rang
 changes, and the number a lender acts on: a **lending value**, set where the cost of valuing too high balances the cost
 of valuing too low.
 
+**How common is the problem in India?** In BSE's OTC corporate bond report for 14 September to 11 December 2026, 2,636 bonds traded:
+
+| | share of bonds |
+|---|---|
+| no trade for over 30 days by the end | 34% |
+| at most two trades in the three months | 30% |
+| share of all 110,668 trades made by the busiest 5% of bonds | 63% |
+
+Bonds that did not trade at all are not in the report, so the true problem is larger. Source: BSE Limited,
+[debt segment historical data](https://www.bseindia.com/markets/debt/debt_search); summary figures only.
+
 ## Run (one command)
 ```bash
 make run          # Docker: build, 53 tests, simulated backtest, then price 400 sample bonds (27 s measured, 3 min allowed)
@@ -86,8 +97,28 @@ The design was fixed using 2018 only; the six periods below were then run once. 
 - **Most of the COVID gain comes from moving the last trade with its peers;** the model adds a little on top.
 - Lending loss is per 100 face, when valuing 1 point too high costs 5 and 1 point too low costs 1.
 
-We found no complete, free set of Indian corporate bond trades. This source has no ratings or coupons, so bonds are grouped by their
+This US source has no ratings or coupons, so bonds are grouped by their
 earlier spread level, and errors are in spread rather than price.
+
+## Results on Indian bonds
+BSE's export gives one row per bond for the period chosen, not daily history. So we downloaded 12 calendar months by hand (December 2025
+to November 2026) and asked the same engine, with no tuning, to forecast each bond's average yield for the next month it trades. The
+test covers October and November 2026: 1,312 forecasts on 841 bonds, run on a design fixed beforehand.
+
+| since the bond's previous monthly row | forecasts | error, ours (bp) | error, last known yield | 90% range covers | lending loss, ours | lending loss, last yield |
+|---|---|---|---|---|---|---|
+| 8-30 days | 554 | 38.0 | 38.7 | 91.3% | 1.62 | 2.05 |
+| over 30 days | 730 | **44.7** | 48.8 | 91.8% | **1.83** | 3.58 |
+| all | 1,312 | **41.6** | 44.1 | **91.5%** | **1.74** | 2.90 |
+
+- **The range holds in India too.** Resampling bonds puts coverage between 90% and 93%.
+- **The yield forecast is modestly better** (6%) on average; the typical (median) error is the same as using the last yield.
+- **Limits:** one test period, monthly averages instead of single trades, and no ratings or sectors in the file. Ranges are wide, about
+  2 percentage points on a typical 9.2% yield, because many of these are small, risky issuers.
+
+BSE's terms bar automated collection and its files may not be republished, so none are included. With your own downloads:
+`PYTHONPATH=src uv run --frozen python scripts/bse_monthly.py FOLDER` (instructions in [the script](scripts/bse_monthly.py)).
+Source: BSE Limited; summary figures only.
 
 ## Results on simulated markets
 Simulation adds what real data cannot: a known true price, and bonds that never trade. Average of 10 fresh seeds (301-310), each
@@ -125,7 +156,7 @@ Honest reading: most of the saving comes from lending at the q* quantile instead
 lower the loss in a calm market (5% worse than the raw quantile) and helps in a crash (7% better). What it buys is a range you can trust.
 
 ## Limitations
-- **US trades, not Indian,** and spreads, not full prices, in the real-data test.
+- **The daily test uses US trades;** the Indian test is monthly and covers one period. Both forecast spreads or yields, not full prices.
 - **A forecast is scored only when a bond trades.** If bonds trade because of news, quiet days may behave differently.
 - **The first days of a crash are not covered.** The daily adjustment reacts to misses, so it cannot see a jump coming. In a separate
   check, recovery took about 20-30 days when errors doubled overnight and 40 or more when they tripled.

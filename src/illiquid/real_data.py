@@ -28,11 +28,11 @@ def load(folder: Path, name: str):
     return bonds, trades, dt.date.fromisoformat(b.window_start[0])
 
 
-def test_rows(bonds, trades, start, c_under: float, c_over: float) -> pd.DataFrame:
+def test_rows(bonds, trades, start, c_under: float, c_over: float, n_days: int = N_DAYS) -> pd.DataFrame:
     """One row per trade in the last fifth of the window: what we said the day before, and what happened (bp)."""
-    f = features.build_features(bonds, trades, N_DAYS, base_date=start)
-    eng = engine.fit(f, N_DAYS, decision.critical_fractile(c_under, c_over), seed=0)
-    x = f[f.anchor.notna() & f.last_spread.notna() & (f.day >= engine.split_days(N_DAYS)["t2"])]
+    f = features.build_features(bonds, trades, n_days, base_date=start)
+    eng = engine.fit(f, n_days, decision.critical_fractile(c_under, c_over), seed=0)
+    x = f[f.anchor.notna() & f.last_spread.notna() & (f.day >= engine.split_days(n_days)["t2"])]
     p = eng.predict(x)
     out = pd.DataFrame({"bond": x.bond_id, "silence": x.silence, "actual": x.y, "last_trade": x.last_spread,
                         "last_trade_moved_with_peers": x.last_basis + x.index_level, "model": p[0.5], "lend": eng.lending_spread(p, x)})
