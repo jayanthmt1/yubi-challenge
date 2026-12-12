@@ -1,4 +1,6 @@
-"""LightGBM quantile regression on the spread basis. Small, deterministic, single-threaded."""
+"""LightGBM quantile regression on the spread correction. Small and deterministic."""
+from concurrent.futures import ThreadPoolExecutor
+
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
@@ -14,8 +16,10 @@ def _params(q: float, seed: int) -> dict:
 
 def fit_quantile_models(X: pd.DataFrame, y: np.ndarray, quantiles, seed: int = 0) -> dict:
     """One booster per quantile level -> {q: Booster}."""
-    return {q: lgb.train(_params(q, seed), lgb.Dataset(X, label=y), num_boost_round=N_ROUNDS)
-            for q in quantiles}
+    quantiles = list(quantiles)
+    fit = lambda q: lgb.train(_params(q, seed), lgb.Dataset(X, label=y), num_boost_round=N_ROUNDS)
+    with ThreadPoolExecutor() as pool:  # the models are independent and each is single-threaded, so results do not change
+        return dict(zip(quantiles, pool.map(fit, quantiles)))
 
 
 def predict_quantiles(models: dict, X: pd.DataFrame) -> pd.DataFrame:

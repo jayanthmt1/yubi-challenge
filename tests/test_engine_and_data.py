@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from illiquid import conformal as cf
-from illiquid import data_io, engine, features, real_data
+from illiquid import data_io, engine, features, page, real_data
 from illiquid.simulate import make_market
 
 
@@ -67,12 +67,29 @@ def test_valuation_invariants(valued):
     assert len(valued) == 80 and (valued.status == "OK").all()
     assert (valued.price_low_90 <= valued.price).all() and (valued.price <= valued.price_high_90).all()
     assert (valued.lending_value > 0).all()
+    assert (valued.lending_value >= valued.price_low_90).all() and (valued.lending_value <= valued.price).all()
     assert valued.haircut_pct.median() > 0  # overvaluing costs more, so lend below the point estimate
 
 
 def test_dearer_mistakes_mean_bigger_haircuts(folder, valued):
     cautious = engine.value_market(data_io.load_market(folder), c_over=20.0)
     assert cautious.haircut_pct.mean() > valued.haircut_pct.mean()
+
+
+@pytest.mark.parametrize("c_over", [0.2, 1.0, 5.0, 10.0, 200.0])
+def test_lending_value_is_always_in_order_with_the_ranges(small_features, c_over):
+    q = 1 / (1 + c_over)
+    eng = engine.fit(small_features, 80, q, seed=0)
+    rows = small_features[small_features.anchor.notna() & (small_features.day >= 64)]
+    p = eng.predict(rows)
+    eng.online["tau"] = {g: path + 1.0 for g, path in eng.online["tau"].items()}  # push it absurdly far out
+    lend, r = eng.lending_spread(p, rows), eng.intervals(p, rows)
+    if c_over == 5.0:  # 5/6 point: between the 75% and 90% points
+        assert (lend >= r[0.5][1]).all() and (lend <= r[0.2][1]).all()
+    if c_over == 0.2:  # valuing low is the costly mistake, so the 1/6 point
+        assert (lend >= r[0.2][0]).all() and (lend <= r[0.5][0]).all()
+    if c_over == 200.0:  # beyond the widest range: never less cautious than it
+        assert (lend >= r[0.05][1]).all()
 
 
 def test_trades_on_the_valuation_day_are_not_used(folder, valued, tmp_path):
@@ -161,3 +178,22 @@ def test_shipped_real_data_is_complete():
         assert len(bonds) == 2000 and trades.bond_id.isin(bonds.bond_id).all()
         assert trades.day.between(0, real_data.N_DAYS - 1).all() and trades.observed_spread.notna().all()
         assert not trades.duplicated(["day", "bond_id"]).any()
+
+
+def test_tiny_rounding_noise_in_a_price_does_not_change_the_answer(folder, valued, tmp_path):
+    for n in ("bonds", "curve"):
+        (tmp_path / f"{n}.csv").write_text((folder / f"{n}.csv").read_text())
+    t = pd.read_csv(folder / "trades.csv")
+    t["clean_price"] += np.random.default_rng(0).normal(0, 1e-13, len(t))
+    t.to_csv(tmp_path / "trades.csv", index=False)
+    pd.testing.assert_frame_equal(engine.value_market(data_io.load_market(tmp_path)), valued, check_exact=True)
+
+
+def test_page_is_self_contained_and_text_cannot_break_out(valued):
+    bad = valued.copy()
+    bad["bond_id"] = bad.bond_id.astype(object)
+    bad.loc[0, "bond_id"] = "</script><img src=x onerror=alert(1)>"
+    bad.loc[1, ["price", "lending_value"]] = np.nan
+    html = page.render(bad, 1.0, 5.0)
+    assert html.count("</script>") == 1 and "<img" not in html and "NaN" not in html and "__DATA__" not in html
+    assert "http" not in html  # nothing is loaded from outside

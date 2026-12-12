@@ -1,0 +1,15 @@
+# Same commands a reviewer runs. The image build runs every test and fails if one fails.
+name: tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, test, backtest and price the sample bonds
+        run: time make run
+      - name: Backtest on real US trades
+        run: time make real

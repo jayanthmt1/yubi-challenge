@@ -22,11 +22,9 @@ def split_days(n_days: int) -> dict:
 
 def prices(m, bond_ids, days, spreads) -> np.ndarray:
     """Clean price for each (bond, day, spread) row; NaN spread -> NaN price."""
-    out = np.full(len(days), np.nan)
-    for i, (b, d, s) in enumerate(zip(bond_ids, days, spreads)):
-        if not np.isnan(s):
-            out[i] = pricing.clean_price(m.bond_objs[b], m.date(d), m.curve_params(d), float(np.clip(s, *SPREAD_CLIP)))
-    return out
+    days = np.asarray(days)
+    return pricing.BatchPricer(m.bond_objs).clean_prices(bond_ids, m.base_date.toordinal() + days, m.curve_rows(days),
+                                                         np.clip(spreads, *SPREAD_CLIP))
 
 
 @dataclass
@@ -57,7 +55,15 @@ class Engine:
             for a in ALPHAS})
 
     def lending_spread(self, p, rows, online: bool = True) -> np.ndarray:
-        return p[self.tau].to_numpy() + self._offset(TAU, rows, online)
+        """The tau quantile of the spread, kept in order with the ranges. Each is adjusted separately, so without this
+        a lending value could drift below the bottom of the 90% range. tau = 5/6 must lie between the upper ends of the
+        50% range (the 75% point) and the 80% range (the 90% point)."""
+        wanted = p[self.tau].to_numpy() + self._offset(TAU, rows, online)
+        ends = {0.5: p[0.5].to_numpy()}
+        for a, (lo, hi) in self.intervals(p, rows, online).items():
+            ends[a / 2], ends[1 - a / 2] = lo, hi
+        below, above = [q for q in ends if q <= self.tau], [q for q in ends if q >= self.tau]
+        return np.clip(wanted, ends[max(below)] if below else None, ends[min(above)] if above else None)
 
 
 def fit(f: pd.DataFrame, n_days: int, q_star: float, seed: int) -> Engine:

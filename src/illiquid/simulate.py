@@ -54,6 +54,9 @@ class Market:
         r = self.curve.iloc[int(day)]
         return (r.b0, r.b1, r.b2, r.tau)
 
+    def curve_rows(self, days) -> np.ndarray:
+        return self.curve[["b0", "b1", "b2", "tau"]].to_numpy()[np.asarray(days)]
+
     def true_spread(self, day, bond_id) -> np.ndarray:
         grid = self.truth["true_spread"].to_numpy().reshape(self.n_days, len(self.bonds))
         return grid[np.asarray(day), np.asarray(bond_id)]

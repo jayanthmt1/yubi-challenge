@@ -4,7 +4,7 @@ import time
 
 from pathlib import Path
 
-from illiquid import data_io, engine, pipeline, real_data
+from illiquid import data_io, engine, page, pipeline, real_data
 from illiquid.simulate import make_market
 
 
@@ -44,8 +44,10 @@ def main() -> None:
             p.exit(2, f"error: {e}\n")
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         out.to_csv(args.out, index=False, float_format="%.4f")
+        html = Path(args.out).with_suffix(".html")
+        html.write_text(page.render(out, args.c_under, args.c_over))
         print(out.head(8).to_string(index=False, float_format=lambda x: f"{x:.2f}"))
-        print(f"{(out.status == 'OK').sum()} of {len(out)} bonds valued -> {args.out}")
+        print(f"{(out.status == 'OK').sum()} of {len(out)} bonds valued -> {args.out} (open {html} in a browser)")
     print(f"done in {time.perf_counter() - t0:.1f}s")
 
 

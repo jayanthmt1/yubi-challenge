@@ -102,3 +102,63 @@ def spread_from_clean_price(bond: Bond, valuation_date: date, curve_params, pric
     if gap(lo) * gap(hi) > 0:
         raise ValueError(f"price {price:.4f} not bracketed by spreads {SPREAD_BRACKET}")
     return brentq(gap, lo, hi, xtol=1e-12)
+
+
+# ---- the same maths for many rows at once. The functions above stay as the reference the tests compare against.
+CHUNK = 20_000  # rows per block, to bound memory
+
+
+class BatchPricer:
+    """Prices and implied spreads for many (bond, date) rows. A row whose date is outside the bond's life gives NaN."""
+
+    def __init__(self, bonds):
+        scheds = [_schedule(b) for b in bonds]
+        width = max(map(len, scheds), default=1)
+        self.dates = np.zeros((len(bonds), width))  # coupon dates as day numbers; 0 = padding, always in the past
+        for row, s in zip(self.dates, scheds):
+            row[:len(s)] = [d.toordinal() for d in s]
+        self.issue, self.maturity = (np.array([getattr(b, f).toordinal() for b in bonds], dtype=float) for f in ("issue_date", "maturity_date"))
+        self.coupon = np.array([100.0 * b.coupon for b in bonds])
+        self.frequency = np.array([b.frequency for b in bonds], dtype=float)
+
+    def _rows(self, ids, ordinals, curves):
+        """Cashflow times (0 if paid), curve-discounted amounts, accrued interest, and which rows are valid."""
+        sched, day = self.dates[ids], ordinals[:, None]
+        future = sched > day
+        t = np.where(future, (sched - day) / DAYS_IN_YEAR, 0.0)
+        amount = np.where(future, (self.coupon / self.frequency)[ids][:, None], 0.0) + 100.0 * (sched == self.maturity[ids][:, None])
+        value = amount * np.exp(-ns_yield(t, *(c[:, None] for c in curves.T)) * t)
+        accrued_ = self.coupon[ids] * (ordinals - np.where(future, 0.0, sched).max(axis=1)) / DAYS_IN_YEAR
+        return t, value, accrued_, (ordinals >= self.issue[ids]) & (ordinals < self.maturity[ids])
+
+    def _blocks(self, ids, ordinals, curves, x):
+        ids, ordinals, curves, x = np.asarray(ids), np.asarray(ordinals, dtype=float), np.asarray(curves, dtype=float), np.asarray(x, dtype=float)
+        for i in range(0, len(ids), CHUNK):
+            k = slice(i, i + CHUNK)
+            yield k, x[k], *self._rows(ids[k], ordinals[k], curves[k])
+
+    def clean_prices(self, ids, ordinals, curves, spreads) -> np.ndarray:
+        out = np.empty(len(ids))
+        for k, s, t, value, acc, ok in self._blocks(ids, ordinals, curves, spreads):
+            out[k] = np.where(ok, (value * np.exp(-s[:, None] * t)).sum(axis=1) - acc, np.nan)
+        return out
+
+    def spreads(self, ids, ordinals, curves, clean) -> np.ndarray:
+        """Newton's method from the low end of the bracket. Price falls and flattens as spread rises, so each step
+        moves towards the answer and never past it. No answer inside the bracket -> NaN."""
+        lo, hi = SPREAD_BRACKET
+        out = np.empty(len(ids))
+        for k, price, t, value, acc, ok in self._blocks(ids, ordinals, curves, clean):
+            target = price + acc
+            worth = lambda s: (value * np.exp(-s[:, None] * t))
+            edge = np.ones(len(target))
+            ok = ok & (worth(lo * edge).sum(axis=1) >= target) & (worth(hi * edge).sum(axis=1) <= target)
+            s = lo * edge
+            for _ in range(50):
+                pv = worth(s)
+                step = np.where(ok, (pv.sum(axis=1) - target) / np.maximum((pv * t).sum(axis=1), 1e-300), 0.0)
+                s = s + step
+                if np.abs(step).max(initial=0.0) < 1e-13:
+                    break
+            out[k] = np.where(ok, s, np.nan)
+        return out

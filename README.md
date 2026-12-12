@@ -1,5 +1,7 @@
 # Problem 2: Illiquid Bond Valuation with a Cost-Optimal Lending Decision
 
+[![tests](https://github.com/jayanthmt1/yubi-challenge/actions/workflows/tests.yml/badge.svg)](https://github.com/jayanthmt1/yubi-challenge/actions/workflows/tests.yml)
+
 Prices bonds that rarely trade. For each bond it gives a **price**, a **90% range** that adjusts daily when the market
 changes, and the number a lender acts on: a **lending value**, set where the cost of valuing too high balances the cost
 of valuing too low.
@@ -17,13 +19,14 @@ Bonds that did not trade at all are not in the report, so the true problem is la
 
 ## Run (one command)
 ```bash
-make run          # Docker: build, 53 tests, simulated backtest, then price 400 sample bonds (27 s measured, 3 min allowed)
+make run          # Docker: build, 64 tests, simulated backtest, then price 400 sample bonds (15 s measured, 3 min allowed)
 make run SEED=7   # same, on a market never used during development
-make real         # backtest on real US bond trades, six separate years
+make real         # backtest on real US bond trades, six separate years (about 20 s)
 make value DATA=/path/to/folder   # price your own bonds
 ```
 Without Docker (needs [uv](https://docs.astral.sh/uv/)): `make local-test`, `make local-run`, `make local-real`, `make local-value DATA=...`.
 Results go to `reports/`: `report.md` (tables), `metrics.json`, `valuations.csv` (one row per bond), `real_data.md`.
+**Open `reports/valuations.html`** to look up any bond: its price, 90% range and lending value on one page, with no server or internet.
 
 ## Price your own data
 Put three CSV files in one folder. [data/sample](data/sample) is a working example.
@@ -64,31 +67,31 @@ bonds.csv, trades.csv, curve.csv                 or   simulate.make_market(seed)
 | `features.py`, `model.py` | point-in-time features; LightGBM quantiles that never cross |
 | `conformal.py` | calibrated ranges by days silent, and the daily adjustment |
 | `decision.py` | critical fractile and the asymmetric loss |
-| `engine.py` | the one engine behind every command |
+| `engine.py`, `page.py` | the one engine behind every command; the results page |
 | `pipeline.py`, `real_data.py` | simulated backtest; backtest on real trades |
 
 ## Results on real trades
 1.5 million bond-days of **real US corporate bond trades** ([OSBAP](data/real/README.md), built from FINRA TRACE): 2,000 random bonds
 in each of six one-year windows, tested on the last 73 days of each. The day before a bond trades, we forecast its spread, then compare with what it really traded at.
-The design was fixed using 2018 only; the six periods below were then run once. Rebuild the table with `make real` (about a minute).
+The design was fixed using 2018 only; the six periods below were then run once. Rebuild the table with `make real`.
 
 **Five ordinary years, 2021 to 2025 (average)**
 
 | days silent | error, ours (bp) | last trade | last trade + peers | 90% range covers | frozen range covers | lending loss, ours | lending loss, last trade |
 |---|---|---|---|---|---|---|---|
-| 0-7 days | **7.3** | 7.3 | 7.4 | 90.2% | 87.6% | **0.81** | 1.09 |
-| 8-30 days | **17.8** | 18.9 | 19.3 | 90.6% | 88.8% | **2.19** | 3.49 |
-| over 30 days | **31.5** | 34.9 | 37.4 | 91.5% | 90.7% | **3.74** | 7.18 |
-| all | **7.7** | 7.8 | 7.9 | 90.2% | 87.6% | **0.86** | 1.19 |
+| 0-7 days | **7.3** | 7.3 | 7.4 | 90.2% | 87.6% | **0.79** | 1.09 |
+| 8-30 days | **17.8** | 18.9 | 19.3 | 90.6% | 88.8% | **2.16** | 3.49 |
+| over 30 days | **31.5** | 34.9 | 37.4 | 91.5% | 90.7% | **3.63** | 7.18 |
+| all | **7.7** | 7.8 | 7.9 | 90.2% | 87.6% | **0.84** | 1.19 |
 
 **COVID crash, test period March to May 2020**
 
 | days silent | error, ours (bp) | last trade | last trade + peers | 90% range covers | frozen range covers | lending loss, ours | lending loss, last trade |
 |---|---|---|---|---|---|---|---|
-| 0-7 days | **47.1** | 47.6 | 47.2 | 85.5% | 56.7% | **4.77** | 6.08 |
+| 0-7 days | **47.1** | 47.6 | 47.2 | 85.5% | 56.7% | **4.78** | 6.08 |
 | 8-30 days | **89.0** | 112.7 | 90.9 | 80.5% | 44.7% | **11.47** | 23.32 |
-| over 30 days | **126.2** | 204.9 | 128.3 | 78.5% | 44.4% | **16.96** | 48.86 |
-| all | **49.1** | 50.9 | 49.3 | 85.3% | 56.2% | **5.09** | 6.98 |
+| over 30 days | **126.2** | 204.9 | 128.3 | 78.5% | 44.4% | **16.86** | 48.86 |
+| all | **49.1** | 50.9 | 49.3 | 85.3% | 56.2% | **5.10** | 6.98 |
 
 - **The range holds on real data:** 90% ranges covered between 89.7% and 90.7% of trades in every ordinary year. In the COVID
   crash they covered 85%, against 56% without the daily adjustment.
@@ -107,9 +110,9 @@ test covers October and November 2026: 1,312 forecasts on 841 bonds, run on a de
 
 | since the bond's previous monthly row | forecasts | error, ours (bp) | error, last known yield | 90% range covers | lending loss, ours | lending loss, last yield |
 |---|---|---|---|---|---|---|
-| 8-30 days | 554 | 38.0 | 38.7 | 91.3% | 1.62 | 2.05 |
-| over 30 days | 730 | **44.7** | 48.8 | 91.8% | **1.83** | 3.58 |
-| all | 1,312 | **41.6** | 44.1 | **91.5%** | **1.74** | 2.90 |
+| 8-30 days | 554 | 38.0 | 38.7 | 91.3% | 1.60 | 2.05 |
+| over 30 days | 730 | **44.7** | 48.8 | 91.8% | **1.82** | 3.58 |
+| all | 1,312 | **41.6** | 44.1 | **91.5%** | **1.73** | 2.90 |
 
 - **The range holds in India too.** Resampling bonds puts coverage between 90% and 93%.
 - **The yield forecast is modestly better** (6%) on average; the typical (median) error is the same as using the last yield.
@@ -130,8 +133,8 @@ with 400 bonds and 250 days, tested on the last 50. In the crash version, spread
 |---|---|---|---|---|
 | 0-7 days | 4.5 | 4.8 | 0.26 | 0.42 |
 | 8-30 days | 9.1 | 11.4 | 0.52 | 1.07 |
-| over 30 days | **12.9** | 22.6 | **0.90** | 2.30 |
-| never traded | **12.1** | 42.4 (rating average) | **0.97** | 8.81 |
+| over 30 days | **12.9** | 22.6 | **0.86** | 2.30 |
+| never traded | **12.1** | 42.4 (rating average) | **0.96** | 8.81 |
 
 **90% range against the next trade (worst and best seed in brackets)**
 
@@ -149,13 +152,26 @@ with 400 bonds and 250 days, tested on the last 50. In the crash version, spread
 | last spread on today's curve | 0.395 | 1.033 |
 | model median | 0.328 | 0.704 |
 | raw q* quantile | **0.207** | 0.520 |
-| frozen conformal q* | 0.210 | 0.513 |
-| **daily-adjusted q*** (used) | 0.216 | **0.482** |
+| frozen conformal q* | 0.209 | 0.512 |
+| **daily-adjusted q*** (used) | 0.213 | **0.478** |
 
-Honest reading: most of the saving comes from lending at the q* quantile instead of the median (34% lower loss). Calibration does not
-lower the loss in a calm market (5% worse than the raw quantile) and helps in a crash (7% better). What it buys is a range you can trust.
+Honest reading: most of the saving comes from lending at the q* quantile instead of the median (35% lower loss). Calibration does not
+lower the loss in a calm market (3% worse than the raw quantile) and helps in a crash (8% better). What it buys is a range you can trust.
+
+## Speed
+| 4,000 bonds, 192,000 trades, laptop | before | now |
+|---|---|---|
+| read trades and turn prices into spreads | 15.3 s | 0.6 s |
+| train, calibrate and price every bond | 8.4 s | 1.9 s |
+| total | 23.7 s | **2.5 s** |
+
+Spreads are now solved for all trades at once (Newton's method on arrays) and the ten independent models train side by side. The old
+one-bond-at-a-time pricer is kept as the reference: tests check that both agree. 400 bonds take 0.3 s.
 
 ## Limitations
+- **One correction after the tests.** The lending value could fall below the bottom of the 90% range (25% of sample bonds, about 1% of real
+  trades), because the two are adjusted separately. It is now kept in order with the ranges, and every lending loss above was measured
+  again. Prices, ranges and coverage did not change.
 - **The daily test uses US trades;** the Indian test is monthly and covers one period. Both forecast spreads or yields, not full prices.
 - **A forecast is scored only when a bond trades.** If bonds trade because of news, quiet days may behave differently.
 - **The first days of a crash are not covered.** The daily adjustment reacts to misses, so it cannot see a jump coming. In a separate

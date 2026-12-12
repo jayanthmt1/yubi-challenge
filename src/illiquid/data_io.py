@@ -84,13 +84,18 @@ def load_market(folder) -> Market:
     _reject("trades.csv", (t.date < start) | (t.date > last), "date is outside curve.csv", t.date)
     m = Market(bonds, c, None, None, n_days, None, objs, start.date())
     t = t.assign(day=(t.date - start).dt.days, bond_id=t.bond_id.map(index))
-    spreads = np.empty(len(t))
-    for i, (d, k, px) in enumerate(zip(t.day, t.bond_id, t.clean_price)):
-        try:
-            spreads[i] = pricing.spread_from_clean_price(objs[k], m.date(d), m.curve_params(d), px)
+    day = t.day.to_numpy()
+    spreads = pricing.BatchPricer(objs).spreads(t.bond_id, start.toordinal() + day, m.curve_rows(day), t.clean_price)
+    if np.isnan(spreads).any():
+        i = int(np.argmax(np.isnan(spreads)))
+        bond, when, price = objs[t.bond_id.iloc[i]], m.date(day[i]), t.clean_price.iloc[i]
+        try:  # the one-row version knows what is wrong
+            pricing.spread_from_clean_price(bond, when, m.curve_params(day[i]), price)
+            raise ValueError(f"price {price} has no matching spread")
         except ValueError as e:
             raise ValueError(f"trades.csv line {i + 2}: {e}") from None
-    t["observed_spread"] = spreads
+    # trees can split differently on a change in the 13th decimal, so drop digits far finer than any quote (0.0001 bp)
+    t["observed_spread"] = spreads.round(8)
     t = t[t.day < n_days].sort_values("day", kind="stable").reset_index(drop=True)
     m.trades = t[["day", "bond_id", "clean_price", "observed_spread"]]
     return m
