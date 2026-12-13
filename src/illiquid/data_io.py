@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from illiquid import pricing
-from illiquid.simulate import RATINGS, SECTORS, TIERS, Market
+from illiquid.simulate import RATINGS, TIERS, Market
 
 COLUMNS = {
     "bonds": ["bond_id", "issuer_id", "rating", "sector", "coupon", "frequency", "issue_date", "maturity_date",
@@ -49,15 +49,19 @@ def _reject(file: str, bad, why: str, values) -> None:
     bad = np.asarray(bad)
     if bad.any():
         i = int(np.argmax(bad))
-        raise ValueError(f"{file} line {i + 2}: {why}: {values.iloc[i]!r}")  # +2: header and 1-based lines
+        raise ValueError(f"{file} line {i + 2}: {why}: {str(values.iloc[i])!r}")  # +2: header and 1-based lines
 
 
 def load_market(folder) -> Market:
     folder = Path(folder)
     b, t, c = (_read(folder, n) for n in ("bonds", "trades", "curve"))
     _reject("bonds.csv", b.bond_id.duplicated(), "duplicate bond_id", b.bond_id)
-    for col, allowed in (("rating", RATINGS), ("sector", SECTORS), ("liquidity_tier", TIERS)):
-        _reject("bonds.csv", ~b[col].isin(allowed), f"{col} must be one of {allowed}", b[col])
+    # shortcut: AA+ and AA- share AA's peer group, split them once each has enough trades of its own
+    rating = b.rating.str.upper().str.replace(r"[+-]$", "", regex=True)
+    _reject("bonds.csv", ~rating.isin(RATINGS), f"rating must be one of {RATINGS}, with or without + or -", b.rating)
+    b["rating"] = rating
+    _reject("bonds.csv", ~b.liquidity_tier.isin(TIERS), f"liquidity_tier must be one of {TIERS}", b.liquidity_tier)
+    _reject("bonds.csv", b.coupon > 1, "coupon must be a fraction (0.085 means 8.5%)", b.coupon)
     _reject("bonds.csv", b.issue_size_cr <= 0, "issue_size_cr must be positive", b.issue_size_cr)
     _reject("curve.csv", c.date.duplicated(), "duplicate date", c.date)
     _reject("curve.csv", c.tau <= 0, "tau must be positive", c.tau)

@@ -19,7 +19,7 @@ Bonds that did not trade at all are not in the report, so the true problem is la
 
 ## Run (one command)
 ```bash
-make run          # Docker: build, 64 tests, simulated backtest, then price 400 sample bonds (15 s measured, 3 min allowed)
+make run          # Docker: build, 79 tests, simulated backtest, then price 400 sample bonds (15 s once the base images are downloaded; 3 min allowed)
 make run SEED=7   # same, on a market never used during development
 make real         # backtest on real US bond trades, six separate years (about 20 s)
 make value DATA=/path/to/folder   # price your own bonds
@@ -38,9 +38,17 @@ Put three CSV files in one folder. [data/sample](data/sample) is a working examp
 | `curve.csv` | `date, b0, b1, b2, tau` (Nelson-Siegel, continuous compounding) |
 
 - Dates are `YYYY-MM-DD`; `coupon` is a fraction (0.085 = 8.5%); `frequency` is 1, 2 or 4.
-- `rating`: AAA, AA, A, BBB. `sector`: FIN, NBFC, INFRA, PSU, MFG. `liquidity_tier`: liquid, medium, illiquid.
+- `rating`: AAA, AA, A or BBB, with or without `+` or `-` (AA+ is compared with the AA group). `sector`: FIN, NBFC, INFRA, PSU, MFG; anything
+  else counts as "other". `liquidity_tier`: liquid, medium, illiquid.
 - The last curve date is the valuation date. Only trades **before** it are used. Missing curve days carry the last curve.
 - A bad cell stops the run and names its file and line. Fewer than 200 training or 30 calibration trades is an error.
+- A last trade far from what was expected the day before gets the warning `CHECK_LAST_TRADE`. It never changes a price.
+- Every price has an `evidence` grade for what it was compared with. `STRONG`: the bond traded in the last 30 days. `FAIR`: silent 31-120 days, or
+  never traded but its issuer's other bonds have. `WEAK`: silent longer, or never traded with no such bonds, or fewer than 3 other bonds of its rating
+  traded in the last 5 days. `WEAK` means ask a person before lending. In thin simulated markets not used to set the rule, 90% ranges covered
+  90-94% for `STRONG` and `FAIR` and 86-90% for `WEAK`. It is a label and never changes a price.
+- **Market alert:** if more than 25% of trades in the last 3 trading days fell outside their 90% range (normal is 10%), the command and the page
+  say so. On real trades it fires from 6 March 2020 in the COVID crash, and on 5 of 242 days in 2021-2025.
 - Matured or unissued bonds get status `NOT_LIVE`; a rating with no trades at all gets `NO_TRADES_IN_RATING`.
 
 Change the lender's costs with `python -m illiquid value --data DIR --c-over 10 --c-under 1`.
@@ -71,33 +79,37 @@ bonds.csv, trades.csv, curve.csv                 or   simulate.make_market(seed)
 | `pipeline.py`, `real_data.py` | simulated backtest; backtest on real trades |
 
 ## Results on real trades
-1.5 million bond-days of **real US corporate bond trades** ([OSBAP](data/real/README.md), built from FINRA TRACE): 2,000 random bonds
-in each of six one-year windows, tested on the last 73 days of each. The day before a bond trades, we forecast its spread, then compare with what it really traded at.
+1.5 million bond-days of **real US corporate bond trades** ([OSBAP](data/real/README.md), built from FINRA TRACE): 2,000 bonds
+in each of six one-year windows, drawn at random from those that traded at least twice in the 120 days before (and were not distressed), tested on the last 73 days of each. The day before a bond trades, we forecast its spread, then compare with what it really traded at.
 The design was fixed using 2018 only; the six periods below were then run once. Rebuild the table with `make real`.
 
 **Five ordinary years, 2021 to 2025 (average)**
 
-| days silent | error, ours (bp) | last trade | last trade + peers | 90% range covers | frozen range covers | lending loss, ours | lending loss, last trade |
-|---|---|---|---|---|---|---|---|
-| 0-7 days | **7.3** | 7.3 | 7.4 | 90.2% | 87.6% | **0.79** | 1.09 |
-| 8-30 days | **17.8** | 18.9 | 19.3 | 90.6% | 88.8% | **2.16** | 3.49 |
-| over 30 days | **31.5** | 34.9 | 37.4 | 91.5% | 90.7% | **3.63** | 7.18 |
-| all | **7.7** | 7.8 | 7.9 | 90.2% | 87.6% | **0.84** | 1.19 |
+| days silent | trades scored | error, ours (bp) | last trade | last trade + peers | 90% range covers | frozen range covers | lending loss, ours | last trade + same haircut | last trade, no haircut |
+|---|---|---|---|---|---|---|---|---|---|
+| 0-7 days | 238,698 | **7.3** | 7.3 | 7.4 | 90.2% | 87.6% | **0.79** | 0.85 | 1.09 |
+| 8-30 days | 6,464 | **17.8** | 18.9 | 19.3 | 90.6% | 88.8% | **2.16** | 2.78 | 3.49 |
+| over 30 days | 1,205 | **31.5** | 34.9 | 37.4 | 91.5% | 90.7% | **3.63** | 4.11 | 7.18 |
+| all | 246,367 | **7.7** | 7.8 | 7.9 | 90.2% | 87.6% | **0.84** | 0.92 | 1.19 |
 
 **COVID crash, test period March to May 2020**
 
-| days silent | error, ours (bp) | last trade | last trade + peers | 90% range covers | frozen range covers | lending loss, ours | lending loss, last trade |
-|---|---|---|---|---|---|---|---|
-| 0-7 days | **47.1** | 47.6 | 47.2 | 85.5% | 56.7% | **4.78** | 6.08 |
-| 8-30 days | **89.0** | 112.7 | 90.9 | 80.5% | 44.7% | **11.47** | 23.32 |
-| over 30 days | **126.2** | 204.9 | 128.3 | 78.5% | 44.4% | **16.86** | 48.86 |
-| all | **49.1** | 50.9 | 49.3 | 85.3% | 56.2% | **5.10** | 6.98 |
+| days silent | trades scored | error, ours (bp) | last trade | last trade + peers | 90% range covers | frozen range covers | lending loss, ours | last trade + same haircut | last trade, no haircut |
+|---|---|---|---|---|---|---|---|---|---|
+| 0-7 days | 42,726 | **47.1** | 47.6 | 47.2 | 85.5% | 56.7% | **4.78** | 4.99 | 6.08 |
+| 8-30 days | 1,603 | **89.0** | 112.7 | 90.9 | 80.5% | 44.7% | **11.47** | 15.85 | 23.32 |
+| over 30 days | 293 | **126.2** | 204.9 | 128.3 | 78.5% | 44.4% | **16.86** | 22.79 | 48.86 |
+| all | 44,622 | **49.1** | 50.9 | 49.3 | 85.3% | 56.2% | **5.10** | 5.50 | 6.98 |
 
 - **The range holds on real data:** 90% ranges covered between 89.7% and 90.7% of trades in every ordinary year. In the COVID
   crash they covered 85%, against 56% without the daily adjustment.
 - **The price helps when the last trade is old.** For bonds silent over 30 days we beat the last trade in all six periods. For a bond
   that traded this week, the last trade is already as good as our estimate.
 - **Most of the COVID gain comes from moving the last trade with its peers;** the model adds a little on top.
+- **What lowers the lending loss:** mostly the haircut itself. Against the last trade with the same kind of calibrated haircut, ours is 9%
+  lower in ordinary years and 7% lower in the crash; for bonds silent over 30 days, 12% and 26%.
+- **What the model adds:** the daily adjustment would pull coverage towards 90% for almost any forecast. A better model gives a *narrower*
+  range: see [Why LightGBM](#why-lightgbm).
 - Lending loss is per 100 face, when valuing 1 point too high costs 5 and 1 point too low costs 1.
 
 This US source has no ratings or coupons, so bonds are grouped by their
@@ -108,11 +120,11 @@ BSE's export gives one row per bond for the period chosen, not daily history. So
 to November 2026) and asked the same engine, with no tuning, to forecast each bond's average yield for the next month it trades. The
 test covers October and November 2026: 1,312 forecasts on 841 bonds, run on a design fixed beforehand.
 
-| since the bond's previous monthly row | forecasts | error, ours (bp) | error, last known yield | 90% range covers | lending loss, ours | lending loss, last yield |
-|---|---|---|---|---|---|---|
-| 8-30 days | 554 | 38.0 | 38.7 | 91.3% | 1.60 | 2.05 |
-| over 30 days | 730 | **44.7** | 48.8 | 91.8% | **1.82** | 3.58 |
-| all | 1,312 | **41.6** | 44.1 | **91.5%** | **1.73** | 2.90 |
+| since the bond's previous monthly row | forecasts | error, ours (bp) | error, last known yield | 90% range covers | lending loss, ours | last yield + same haircut | last yield, no haircut |
+|---|---|---|---|---|---|---|---|
+| 8-30 days | 554 | 38.0 | 38.7 | 91.3% | 1.60 | 1.59 | 2.05 |
+| over 30 days | 730 | **44.7** | 48.8 | 91.8% | **1.82** | 2.00 | 3.58 |
+| all | 1,312 | **41.6** | 44.1 | **91.5%** | **1.73** | 1.82 | 2.90 |
 
 - **The range holds in India too.** Resampling bonds puts coverage between 90% and 93%.
 - **The yield forecast is modestly better** (6%) on average; the typical (median) error is the same as using the last yield.
@@ -158,24 +170,53 @@ with 400 bonds and 250 days, tested on the last 50. In the crash version, spread
 Honest reading: most of the saving comes from lending at the q* quantile instead of the median (35% lower loss). Calibration does not
 lower the loss in a calm market (3% worse than the raw quantile) and helps in a crash (8% better). What it buys is a range you can trust.
 
+## Why LightGBM
+Four approaches with the same inputs and calibration, compared on 2018 only, the year used for development:
+
+| | error, silent over 30 days (bp) | 90% range width, same bonds (bp) | lending loss, all bonds |
+|---|---|---|---|
+| no model: last trade moved with its peers | 34.4 | 132 | 1.32 |
+| linear quantile regression | 33.6 | 126 | 1.25 |
+| **LightGBM** (used) | **32.5** | **111** | **1.21** |
+| scikit-learn gradient boosting | 32.2 | 108 | 1.20 |
+
+Boosted trees help most where it matters, on stale bonds. The two versions tie, and LightGBM trains faster. For fresh bonds all four are
+within 0.3 bp, so better data (ratings, trade size) should help more than a bigger model.
+
 ## Speed
-| 4,000 bonds, 192,000 trades, laptop | before | now |
+| 4,000 bonds, 192,000 trades, Apple M4 with 10 cores | before | now |
 |---|---|---|
 | read trades and turn prices into spreads | 15.3 s | 0.6 s |
 | train, calibrate and price every bond | 8.4 s | 1.9 s |
 | total | 23.7 s | **2.5 s** |
 
 Spreads are now solved for all trades at once (Newton's method on arrays) and the ten independent models train side by side. The old
-one-bond-at-a-time pricer is kept as the reference: tests check that both agree. 400 bonds take 0.3 s.
+one-bond-at-a-time pricer is kept as the reference: tests check that both agree. 400 bonds take 0.3 s. With a single training thread,
+4,000 bonds take about 9 s. 20,000 bonds take 13 s and about 2 GB of memory.
+
+## What you can rebuild
+`make run` rebuilds seed 42, `make real` the real-trade tables, and `scripts/ten_seeds.py` the simulated averages. Two things cannot be rebuilt from this
+repository: the Indian table (BSE does not allow republishing its files) and the 2018 development results, whose data is not included.
 
 ## Limitations
+- **The haircut covers valuation doubt only:** how wrong today's value may be, up to the next trade. It does not cover price falls during the
+  loan or default, so it is the first layer of a real haircut, not the whole. The 5:1 cost ratio is an example for the lender to set.
+  For comparison, RBI's [repo directions, 2025](https://www.rbi.org.in/SCRIPTs/BS_ViewMasDirections.aspx?id=12920) (para 12) set a minimum haircut of 2% on
+  listed corporate bonds and allow more for tenor and illiquidity. This tool measures part of that "more"; it does not replace the minimum.
 - **One correction after the tests.** The lending value could fall below the bottom of the 90% range (25% of sample bonds, about 1% of real
   trades), because the two are adjusted separately. It is now kept in order with the ranges, and every lending loss above was measured
   again. Prices, ranges and coverage did not change.
+- **A wrong but believable last price misleads us.** Our price follows a bond's last trade closely: if that trade is 3% off, so are we, and the
+  range does not show it. The warning catches a 3% error on all liquid bonds tested and 86% of medium ones, but only 5% of illiquid ones, where
+  there is little to compare with. Impossible prices stop the run instead.
+- **Very long silence.** On real US trades in 2021-2025, ranges covered 91% for bonds silent 61-120 days (313 trades) but 84% beyond 120 days
+  (131 trades): too confident there.
+- **Where there is almost nothing to compare with, ranges are too narrow.** In simulation, when one rating group almost never trades, its 90%
+  ranges cover only 74-83%. For never-traded bonds of unknown companies in a very uneven market with a tenth of the trades, 78%.
 - **The daily test uses US trades;** the Indian test is monthly and covers one period. Both forecast spreads or yields, not full prices.
 - **A forecast is scored only when a bond trades.** If bonds trade because of news, quiet days may behave differently.
-- **The first days of a crash are not covered.** The daily adjustment reacts to misses, so it cannot see a jump coming. In a separate
+- **The first days of a crash are not covered.** The daily adjustment reacts to misses, so it cannot see a jump coming, and the market alert confirms trouble rather than predicting it. In a separate
   check, recovery took about 20-30 days when errors doubled overnight and 40 or more when they tripled.
 - **Coverage is calibrated by days silent, not by liquidity tier.** In simulation the illiquid tier as a whole gets 84%, not 90%.
-- **Conventions:** fixed coupons, ACT/365F, calendar-month coupon dates; no holidays, options, floating or amortising bonds.
+- **Conventions:** fixed coupons, ACT/365F, calendar-month coupon dates, a full first coupon; no holidays, options, floating or amortising bonds.
 - Same seed and machine type give a byte-identical `metrics.json`; Intel and ARM can differ in the last decimals.

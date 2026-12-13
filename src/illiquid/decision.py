@@ -4,8 +4,8 @@ import numpy as np
 
 def critical_fractile(c_under: float, c_over: float) -> float:
     """q* = c_under / (c_under + c_over). Optimal L is the q*-quantile of the true value V."""
-    if c_under <= 0 or c_over <= 0:
-        raise ValueError("costs must be positive")
+    if not (0 < c_under < np.inf and 0 < c_over < np.inf):  # written so that NaN fails too
+        raise ValueError("costs must be positive numbers")
     return c_under / (c_under + c_over)
 
 

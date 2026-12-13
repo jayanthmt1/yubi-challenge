@@ -76,7 +76,7 @@ def test_dearer_mistakes_mean_bigger_haircuts(folder, valued):
     assert cautious.haircut_pct.mean() > valued.haircut_pct.mean()
 
 
-@pytest.mark.parametrize("c_over", [0.2, 1.0, 5.0, 10.0, 200.0])
+@pytest.mark.parametrize("c_over", [0.2, 1.0, 5.0, 10.0])
 def test_lending_value_is_always_in_order_with_the_ranges(small_features, c_over):
     q = 1 / (1 + c_over)
     eng = engine.fit(small_features, 80, q, seed=0)
@@ -88,8 +88,13 @@ def test_lending_value_is_always_in_order_with_the_ranges(small_features, c_over
         assert (lend >= r[0.5][1]).all() and (lend <= r[0.2][1]).all()
     if c_over == 0.2:  # valuing low is the costly mistake, so the 1/6 point
         assert (lend >= r[0.2][0]).all() and (lend <= r[0.5][0]).all()
-    if c_over == 200.0:  # beyond the widest range: never less cautious than it
-        assert (lend >= r[0.05][1]).all()
+
+
+def test_cost_ratio_beyond_the_data_is_an_error_not_a_huge_haircut(folder):
+    m = data_io.load_market(folder)
+    with pytest.raises(ValueError, match="not enough trades for this cost ratio"):
+        engine.value_market(m, c_over=5000.0)
+    assert engine.value_market(m, c_over=10.0).haircut_pct.max() < 20
 
 
 def test_trades_on_the_valuation_day_are_not_used(folder, valued, tmp_path):
@@ -118,6 +123,7 @@ def test_matured_bond_and_never_traded_bond(folder, tmp_path):
 @pytest.mark.parametrize("file, column, value, message", [
     ("bonds", "rating", "CCC", "bonds.csv line 2: rating must be one of"),
     ("bonds", "coupon", "-0.05", "bonds.csv line 2: coupon must be >= 0"),
+    ("bonds", "coupon", "8.5", "bonds.csv line 2: coupon must be a fraction"),
     ("bonds", "maturity_date", "soon", "bonds.csv line 2: bad maturity_date"),
     ("trades", "clean_price", "nan", "trades.csv line 2: bad clean_price"),
     ("trades", "clean_price", "-4", "trades.csv line 2: price"),
@@ -163,10 +169,11 @@ def test_never_traded_bond_starts_from_its_issuer_or_rating_group(small_features
 
 def test_real_data_score_hand_example():
     # traded at 200bp, duration 5. Model 210 -> values 0.5 too low (cost 1). Last trade 180 -> 1.0 too high (cost 5)
-    r = pd.DataFrame(dict(bond=[1], actual=[200.0], model=[210.0], last_trade=[180.0], last_trade_moved_with_peers=[190.0],
+    r = pd.DataFrame(dict(bond=[1], actual=[200.0], model=[210.0], last_trade=[180.0], last_trade_moved_with_peers=[190.0], last_trade_haircut=[195.0],
                           lend=[220.0], lo=[190.0], hi=[230.0], lo_frozen=[205.0], hi_frozen=[215.0], duration=[5.0]))
     s = real_data.score(r, 1.0, 5.0)
     assert s["loss_model"] == pytest.approx(0.5) and s["loss_last_trade"] == pytest.approx(5.0) and s["loss_lend"] == pytest.approx(1.0)
+    assert s["loss_last_trade_haircut"] == pytest.approx(1.25)
     assert (s["error_model"], s["error_last_trade"], s["coverage"], s["coverage_frozen"]) == (10, 20, 1, 0)
 
 
@@ -197,3 +204,91 @@ def test_page_is_self_contained_and_text_cannot_break_out(valued):
     html = page.render(bad, 1.0, 5.0)
     assert html.count("</script>") == 1 and "<img" not in html and "NaN" not in html and "__DATA__" not in html
     assert "http" not in html  # nothing is loaded from outside
+
+
+def test_bonds_trading_below_the_curve_still_get_a_real_range(folder, tmp_path):
+    """Rates jump but quoted prices do not, so spreads turn negative. The range must not collapse to a point."""
+    for n in ("bonds", "trades"):
+        (tmp_path / f"{n}.csv").write_text((folder / f"{n}.csv").read_text())
+    c = pd.read_csv(folder / "curve.csv")
+    c.loc[c.index >= len(c) - 20, "b0"] += 0.04
+    c.to_csv(tmp_path / "curve.csv", index=False)
+    out = engine.value_market(data_io.load_market(tmp_path))
+    assert (out.spread_bp < 0).mean() > 0.5
+    assert (out.price_high_90 - out.price_low_90 > 0.01).all()
+
+
+@pytest.mark.parametrize("cost", [0.0, -1.0, float("nan"), float("inf")])
+def test_impossible_costs_are_rejected(folder, cost):
+    with pytest.raises(ValueError, match="costs must be positive"):
+        engine.value_market(data_io.load_market(folder), c_over=cost)
+
+
+def test_real_world_ratings_and_sectors_are_accepted(folder, valued, tmp_path):
+    for n in ("trades", "curve"):
+        (tmp_path / f"{n}.csv").write_text((folder / f"{n}.csv").read_text())
+    b = pd.read_csv(folder / "bonds.csv")
+    signs = np.resize(["+", "-", ""], len(b))
+    b.assign(rating=b.rating.str.lower() + signs).to_csv(tmp_path / "bonds.csv", index=False)
+    pd.testing.assert_frame_equal(engine.value_market(data_io.load_market(tmp_path)), valued)  # AA+ joins the AA group
+    b.assign(sector=b.sector.replace("MFG", "PHARMA")).to_csv(tmp_path / "bonds.csv", index=False)
+    assert (engine.value_market(data_io.load_market(tmp_path)).status == "OK").all()
+    b.assign(rating=["BB+", *b.rating[1:]]).to_csv(tmp_path / "bonds.csv", index=False)
+    with pytest.raises(ValueError, match="line 2: rating must be one of"):
+        data_io.load_market(tmp_path)
+
+
+def test_a_believable_but_wrong_last_price_is_flagged_and_nothing_else_is(folder, valued, tmp_path):
+    for n in ("bonds", "curve"):
+        (tmp_path / f"{n}.csv").write_text((folder / f"{n}.csv").read_text())
+    t = pd.read_csv(folder / "trades.csv")
+    last_day = pd.read_csv(folder / "curve.csv").date.max()
+    i = t[t.date < last_day].groupby("bond_id").tail(1).iloc[-1].name  # the latest trade of a fresh bond
+    t.loc[i, "clean_price"] *= 0.95
+    t.to_csv(tmp_path / "trades.csv", index=False)
+    out = engine.value_market(data_io.load_market(tmp_path))
+    bond = str(t.bond_id[i])
+    assert (out.set_index("bond_id").warning[bond]) == "CHECK_LAST_TRADE"
+    assert (valued.warning != "").mean() < 0.03 and (out.warning != "").sum() <= (valued.warning != "").sum() + 1
+
+
+@pytest.mark.parametrize("shock_day, alarm", [(None, False), (117, True), (60, False)])
+def test_market_alarm_fires_in_a_crash_and_not_in_calm_or_long_after(tmp_path, shock_day, alarm):
+    data_io.write_market(make_market(5, n_bonds=150, n_days=120, shock_day=shock_day), tmp_path)
+    out = engine.value_market(data_io.load_market(tmp_path))
+    assert bool(engine.market_alert(out.attrs["recent_misses"])) == alarm
+    assert ("Market alert" in page.render(out, 1.0, 5.0)) == alarm
+
+
+def test_market_alarm_stays_quiet_without_enough_trades(small_features):
+    eng = engine.fit(small_features, 80, 1 / 6, seed=0)
+    assert engine.recent_misses(small_features.iloc[:0], eng, 80) is None and engine.market_alert(None) == ""
+
+
+def test_evidence_grade_hand_examples():
+    nan = float("nan")
+    cases = [(5, True, 20, "STRONG"), (30, False, 3, "STRONG"), (31, True, 20, "FAIR"), (120, True, 20, "FAIR"), (nan, True, 20, "FAIR"),
+             (121, True, 20, "WEAK"), (nan, False, 20, "WEAK"), (5, True, 2, "WEAK")]
+    days, issuer, others, want = zip(*cases)
+    assert list(engine.evidence_grade(days, issuer, others)) == list(want)
+
+
+def test_a_rating_that_stopped_trading_is_graded_weak_and_the_rest_is_not(folder, valued, tmp_path):
+    for n in ("bonds", "curve"):
+        (tmp_path / f"{n}.csv").write_text((folder / f"{n}.csv").read_text())
+    b, t = pd.read_csv(folder / "bonds.csv"), pd.read_csv(folder / "trades.csv")
+    quiet = set(b.bond_id[b.rating == "A"])
+    last_week = t.date >= str(pd.Timestamp(valued.valuation_date.iloc[0]).date() - pd.Timedelta(days=5))
+    t[~(last_week & t.bond_id.isin(quiet))].to_csv(tmp_path / "trades.csv", index=False)
+    out = engine.value_market(data_io.load_market(tmp_path))
+    is_a = (b.rating == "A").to_numpy()
+    assert (out.evidence[is_a] == "WEAK").all() and (out.comparable_bonds[is_a] == 0).all()
+    assert (out.evidence[~is_a] == valued.evidence[~is_a]).all()
+
+
+def test_a_bond_is_not_its_own_comparable(folder):
+    m = data_io.load_market(folder)
+    traded = m.trades[m.trades.day >= m.n_days - 5].bond_id.unique()
+    for i in range(len(m.bonds)):
+        same = [j for j in traded if j != i and m.bonds.rating[j] == m.bonds.rating[i]]
+        assert engine.count_comparables(m, m.n_days)[i] == len(same)

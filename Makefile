@@ -7,7 +7,7 @@ PY    := uv run --frozen python -m illiquid
 run: build      ## build + tests + full backtest + price the sample bonds, inside Docker
 	docker run --rm -v "$(CURDIR)/reports:/app/reports" $(IMAGE) sh -c "$(PY) run --seed $(SEED) && $(PY) value --data data/sample"
 
-real: build     ## backtest on real US corporate bond trades, six separate years (about a minute)
+real: build     ## backtest on real US corporate bond trades, six separate windows
 	docker run --rm -v "$(CURDIR)/reports:/app/reports" $(IMAGE) $(PY) real
 
 value: build    ## price your own bonds: make value DATA=/path/to/folder

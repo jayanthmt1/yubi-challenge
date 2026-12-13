@@ -51,7 +51,7 @@ def build_features(bonds: pd.DataFrame, trades: pd.DataFrame, n_days: int, queri
     rows = trades if queries is None else queries.assign(observed_spread=np.nan, clean_price=np.nan)
     nb = len(bonds)
     rating = np.array([rating_code(r) for r in bonds.rating])  # raises on an unknown rating
-    sector = np.array([SECTORS.index(s) for s in bonds.sector])
+    sector = np.array([SECTORS.index(s) if s in SECTORS else len(SECTORS) for s in bonds.sector])  # any other sector = "other"
     tier = np.array([TIERS.index(t) for t in bonds.liquidity_tier])
     issuer = bonds.issuer_id.to_numpy()
     R = _rating_index(trades, rating, n_days)

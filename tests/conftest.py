@@ -1,7 +1,12 @@
 import pytest
+from hypothesis import settings
 
 from illiquid import features
 from illiquid.simulate import make_market
+
+
+settings.register_profile("repeatable", derandomize=True)  # the tests gate the build, so they must not vary
+settings.load_profile("repeatable")
 
 
 @pytest.fixture(scope="session")

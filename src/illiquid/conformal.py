@@ -1,9 +1,10 @@
-"""Split conformal prediction: CQR intervals, Mondrian (per liquidity tier), one-sided offsets."""
+"""Split conformal prediction: CQR intervals, one calibration per group (days silent), one-sided offsets,
+and the daily adjustment."""
 import math
 
 import numpy as np
 
-MIN_GROUP = 30  # fewer calibration points than this in a tier -> use the pooled scores
+MIN_GROUP = 30  # fewer calibration points than this in a group -> use the pooled scores
 POOLED = "__pooled__"
 
 

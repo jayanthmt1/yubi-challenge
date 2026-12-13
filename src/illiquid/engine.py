@@ -9,9 +9,13 @@ from illiquid import conformal, decision, features, model, pricing
 
 CONFIDENCE = (0.5, 0.8, 0.9, 0.95)  # nominal coverage; miscoverage alpha = 1 - confidence
 ALPHAS = tuple(round(1 - c, 10) for c in CONFIDENCE)
-SPREAD_CLIP = (0.0, 0.5)
+# Only turns an infinite range (too little data to promise anything) into a very wide finite one. It must sit far outside the
+# -5%..60% accepted on input: a limit near real values would squeeze a range to zero width and look like certainty.
+SPREAD_CLIP = (-0.20, 0.60)
 TAU = "tau"  # key of the one-sided decision offset, next to the alphas
 MIN_TRAIN, MIN_CAL = 200, 30
+MIN_COMPARABLES, FRESH_DAYS, STALE_DAYS = 3, 30, 120  # see evidence_grade
+ALARM_DAYS, ALARM_SHARE, ALARM_MIN_TRADES = 3, 0.25, 50  # 90% ranges should miss 10%; see market_alert
 
 
 def split_days(n_days: int) -> dict:
@@ -87,7 +91,54 @@ def fit(f: pd.DataFrame, n_days: int, q_star: float, seed: int) -> Engine:
         alpha = q_star if key == TAU else key
         eng.static[key] = conformal.group_offsets(s[cal], groups[cal], alpha)
         eng.online[key] = conformal.track_offsets(s, days, groups, alpha, eng.static[key], w["t2"], n_days)
+    if any(np.isinf(offset) for offset, _ in eng.static[TAU].values()):  # too extreme for the data: an error, not a guess
+        smallest = min(int((groups[cal] == g).sum()) for g, (_, source) in eng.static[TAU].items() if source == "group")
+        raise ValueError(f"not enough trades for this cost ratio: a 1-in-{1 / q_star:.0f} lending value needs about {1 / q_star:.0f} "
+                         f"calibration trades in every group, the smallest has {smallest}")
     return eng
+
+
+def unusual_last_trades(f: pd.DataFrame, eng: Engine) -> np.ndarray:
+    """Bonds whose latest trade landed far from what the engine expected the day before: beyond its 95% range by more
+    than the range's own width. A typo or a forced sale looks like this, and so does real news, so it is a flag to
+    check and never changes a price. It matters because our price follows a bond's last trade closely."""
+    last = f[f.anchor.notna()].groupby("bond_id").tail(1)
+    lo, hi = eng.intervals(eng.predict(last), last)[ALPHAS[CONFIDENCE.index(0.95)]]
+    y = last.y.to_numpy()
+    return last.bond_id.to_numpy()[np.maximum(lo - y, y - hi) > hi - lo]
+
+
+def count_comparables(m, day: int) -> np.ndarray:
+    """For each bond: how many OTHER bonds of its rating traded in the days that set the rating index."""
+    traded = np.isin(np.arange(len(m.bonds)), m.trades.bond_id[(m.trades.day >= day - features.INDEX_WINDOW) & (m.trades.day < day)])
+    return pd.Series(traded).groupby(m.bonds.rating.to_numpy()).transform("sum").to_numpy() - traded
+
+
+def evidence_grade(days_silent, has_issuer_bonds, comparables) -> np.ndarray:
+    """How much a price has to lean on: its own trades, its issuer's other bonds and its rating group. NaN days = never
+    traded. WEAK is where 90% ranges proved too narrow in thin markets. A label only: it never changes a price."""
+    days = np.asarray(days_silent, dtype=float)
+    weak = (np.asarray(comparables) < MIN_COMPARABLES) | (days > STALE_DAYS) | (np.isnan(days) & ~np.asarray(has_issuer_bonds))
+    return np.where(weak, "WEAK", np.where(days <= FRESH_DAYS, "STRONG", "FAIR"))
+
+
+def recent_misses(f: pd.DataFrame, eng: Engine, n_days: int) -> float | None:
+    """Share of trades outside their 90% range over the last 3 trading days, or None with too few trades to say."""
+    f = f[f.anchor.notna() & (f.day >= split_days(n_days)["t2"])]
+    last = f[f.day.isin(np.sort(f.day.unique())[-ALARM_DAYS:])]
+    if len(last) < ALARM_MIN_TRADES:
+        return None
+    lo, hi = eng.intervals(eng.predict(last), last)[ALPHAS[CONFIDENCE.index(0.9)]]
+    return float(((last.y < lo) | (last.y > hi)).mean())
+
+
+def market_alert(misses: float | None) -> str:
+    """A whole-market alarm: too many bonds surprise us at once. Ranges widen by themselves but lag a few days, so a
+    person should look. On real trades it fires from 6 March 2020 (COVID) and on 5 of 242 days in 2021-2025."""
+    if misses is None or misses <= ALARM_SHARE:
+        return ""
+    return (f"Market alert: {misses:.0%} of trades in the last {ALARM_DAYS} trading days fell outside their 90% range (normal is about 10%). "
+            "Prices and lending values may lag the market. Review before lending.")
 
 
 def value_market(m, seed: int = 0, c_under: float = 1.0, c_over: float = 5.0) -> pd.DataFrame:
@@ -100,9 +151,14 @@ def value_market(m, seed: int = 0, c_under: float = 1.0, c_over: float = 5.0) ->
     q = features.build_features(m.bonds, m.trades, m.n_days, base_date=m.base_date,
                                 queries=pd.DataFrame({"day": day, "bond_id": np.arange(len(m.bonds))}))
     ok = live & q.anchor.notna().to_numpy()
+    check = ok & np.isin(np.arange(len(m.bonds)), unusual_last_trades(f, eng))
+    comparables = count_comparables(m, day)
+    grade = evidence_grade(q.raw_days_since_last, q.issuer_basis.notna(), comparables)
     out = pd.DataFrame({"bond_id": m.bonds.get("external_id", m.bonds.bond_id), "valuation_date": today,
                         "status": np.where(ok, "OK", np.where(live, "NO_TRADES_IN_RATING", "NOT_LIVE")),
-                        "days_since_last_trade": np.where(q.never_traded == 1, np.nan, q.raw_days_since_last)})
+                        "warning": np.where(check, "CHECK_LAST_TRADE", ""),
+                        "days_since_last_trade": np.where(q.never_traded == 1, np.nan, q.raw_days_since_last),
+                        "evidence": np.where(ok, grade, ""), "comparable_bonds": comparables})
     rows = q[ok]
     p = eng.predict(rows)
     lo, hi = eng.intervals(p, rows)[ALPHAS[CONFIDENCE.index(0.9)]]
@@ -113,4 +169,5 @@ def value_market(m, seed: int = 0, c_under: float = 1.0, c_over: float = 5.0) ->
     cols["haircut_pct"] = 100 * (1 - cols["lending_value"] / cols["price"])
     for name, v in cols.items():
         out.loc[ok, name] = v
+    out.attrs["recent_misses"] = recent_misses(f, eng, m.n_days)
     return out

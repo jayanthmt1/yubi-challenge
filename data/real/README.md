@@ -1,5 +1,6 @@
 # Real US corporate bond trades
-Six 365-day windows of 2,000 randomly drawn bonds, one row per bond per day traded.
+Six 365-day windows of 2,000 bonds, one row per bond per day traded. Bonds are drawn at random from those that traded on at least two
+days in the 120 days before the window, with a median spread between 0 and 10%.
 
 **Source:** Open Source Bond Asset Pricing (OSBAP), daily panel, release 2026, built from FINRA TRACE.
 Dickerson, Robotti and Rossetti (2026), *The Corporate Bond Factor Replication Crisis*,

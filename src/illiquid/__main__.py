@@ -47,7 +47,9 @@ def main() -> None:
         html = Path(args.out).with_suffix(".html")
         html.write_text(page.render(out, args.c_under, args.c_over))
         print(out.head(8).to_string(index=False, float_format=lambda x: f"{x:.2f}"))
-        print(f"{(out.status == 'OK').sum()} of {len(out)} bonds valued -> {args.out} (open {html} in a browser)")
+        if alert := engine.market_alert(out.attrs["recent_misses"]):
+            print(alert.upper().split(":")[0] + ":" + alert.split(":", 1)[1])
+        print(f"{(out.status == 'OK').sum()} of {len(out)} bonds valued, {(out.warning != '').sum()} with an unusual last trade to check, {(out.evidence == 'WEAK').sum()} with weak evidence -> {args.out} (open {html} in a browser)")
     print(f"done in {time.perf_counter() - t0:.1f}s")
 
 

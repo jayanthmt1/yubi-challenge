@@ -4,7 +4,7 @@
 :root{--ink:#14213a;--soft:#5b6780;--line:#d8deE8;--band:#c9d8f2;--price:#14213a;--lend:#b4530a;--sel:#eef3fb}
 *{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;color:var(--ink);background:#fff}
 header{padding:20px 28px;border-bottom:1px solid var(--line)}h1{margin:0;font-size:22px}header p{margin:2px 0 0;color:var(--soft)}
-main{display:grid;grid-template-columns:minmax(380px,1fr) minmax(420px,1.2fr);height:calc(100vh - 87px)}
+body{display:flex;flex-direction:column;height:100vh}header .warn{max-width:none;margin-top:10px}main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(380px,1fr) minmax(420px,1.2fr)}
 #list{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}#scroll{overflow:auto;flex:1}
 label{padding:12px 16px;display:block;color:var(--soft)}input{font:inherit;width:100%;padding:8px 10px;border:1px solid #8c98ad;border-radius:6px;color:var(--ink)}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:7px 12px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
@@ -13,22 +13,24 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}th but
 td button{padding:0;text-align:left;text-decoration:underline;text-underline-offset:3px;text-decoration-color:#9fb0cc}tr[aria-selected=true]{background:var(--sel)}tr.off{color:var(--soft)}
 #one{padding:28px;overflow:auto}h2{margin:0 0 4px;font-size:20px;overflow-wrap:anywhere}.say{font-size:17px;max-width:56ch;margin:14px 0 26px}
 svg{width:100%;max-width:640px;display:block}svg text{font:13px system-ui,sans-serif;fill:var(--ink)}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 24px;margin:26px 0;font-variant-numeric:tabular-nums}dt{color:var(--soft)}dd{margin:0}.note{color:var(--soft);max-width:60ch}
-@media(max-width:860px){main{display:block;height:auto}#list{border-right:0}#scroll{max-height:45vh}}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 24px;margin:26px 0;font-variant-numeric:tabular-nums}dt{color:var(--soft)}dd{margin:0}.note{color:var(--soft);max-width:60ch}.warn{max-width:60ch;padding:10px 14px;border:1px solid var(--lend);border-radius:6px;color:#7a3806;background:#fff6ee}
+@media(max-width:860px){body{height:auto}main{display:block}#list{border-right:0}#scroll{max-height:45vh}}
 </style></head><body>
-<header><h1>What is each bond worth, and how much is safe to lend?</h1><p id="sum"></p></header>
+<header><h1>What is each bond worth, and how much is safe to lend?</h1><p id="sum"></p><p id="alert" class="warn" role="alert" hidden></p></header>
 <main><section id="list" aria-label="Bonds"><label>Find a bond<input id="q" type="search" autocomplete="off"></label>
 <div id="scroll"><table><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table></div></section>
 <section id="one" aria-live="polite"></section></main>
 <script>
 const D = __DATA__, LIMIT = 500, $ = id => document.getElementById(id);
-const cols = [["Bond", 0], ["Days silent", 2], ["Price", 4], ["Lend against", 7], ["Haircut %", 8]];
+const cols = [["Bond", 0], ["Days silent", 2], ["Price", 4], ["Lend against", 7], ["Haircut %", 8], ["Evidence", 10]];
 const f = (x, n = 2) => x == null ? "–" : x.toFixed(n), quiet = r => r[2] == null ? "never traded" : r[2] + (r[2] === 1 ? " day" : " days") + " ago";
 const ok = D.rows.filter(r => r[1] === "OK");
 let by = 2, down = true, picked = ok.reduce((a, r) => !a || (r[2] ?? -1) > (a[2] ?? -1) ? r : a, null) || D.rows[0];
 const el = (tag, text, props = {}) => Object.assign(document.createElement(tag), {textContent: text}, props);
 const mid = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : null;
-$("sum").textContent = `${ok.length} of ${D.rows.length} bonds valued for ${D.date}. Typical haircut ${f(mid(ok.map(r => r[8])))}%. Prices per 100 of face value.`;
+$("sum").textContent = `${ok.length} of ${D.rows.length} bonds valued for ${D.date}. Typical haircut ${f(mid(ok.map(r => r[8])))}%. ${D.rows.filter(r => r[9]).length} to check for an unusual last trade, ${ok.filter(r => r[10] === "WEAK").length} with weak evidence. Prices per 100 of face value.`
+  + (D.misses == null || D.alert ? "" : ` Market looks normal: ${Math.round(D.misses * 100)}% of recent trades fell outside their 90% range.`);
+if (D.alert) { $("alert").hidden = false; $("alert").textContent = D.alert; }
 
 function list() {
   const q = $("q").value.trim().toLowerCase();
@@ -44,17 +46,20 @@ function list() {
   }));
   $("body").replaceChildren(...hits.slice(0, LIMIT).map(r => {
     const tr = el("tr", "", {ariaSelected: r === picked, className: r[1] === "OK" ? "" : "off"}), id = el("td", "");
-    id.append(el("button", String(r[0]), {onclick: () => { picked = r; list(); show(); }}));
-    tr.append(id, el("td", r[2] == null && r[1] === "OK" ? "never" : f(r[2], 0)), el("td", f(r[4])), el("td", f(r[7])), el("td", f(r[8]))); return tr;
+    id.append(el("button", String(r[0]) + (r[9] ? " ⚠ check" : ""), {onclick: () => { picked = r; list(); show(); }}));
+    tr.append(id, el("td", r[2] == null && r[1] === "OK" ? "never" : f(r[2], 0)), el("td", f(r[4])), el("td", f(r[7])), el("td", f(r[8])), el("td", r[10].toLowerCase() || "–")); return tr;
   }));
-  if (!hits.length) $("body").append(el("tr", "")), $("body").firstChild.append(el("td", "No bond matches that name.", {colSpan: 5}));
-  if (hits.length > LIMIT) $("body").append(el("tr", "")), $("body").lastChild.append(el("td", `Showing ${LIMIT} of ${hits.length}. Type to narrow the list.`, {colSpan: 5}));
+  if (!hits.length) $("body").append(el("tr", "")), $("body").firstChild.append(el("td", "No bond matches that name.", {colSpan: 6}));
+  if (hits.length > LIMIT) $("body").append(el("tr", "")), $("body").lastChild.append(el("td", `Showing ${LIMIT} of ${hits.length}. Type to narrow the list.`, {colSpan: 6}));
 }
 function show() {
   const r = picked, box = $("one"); box.replaceChildren(); if (!r) return;
   box.append(el("h2", "Bond " + r[0]));
   if (r[1] !== "OK") return box.append(el("p", r[1] === "NOT_LIVE" ? "Not valued: this bond has matured or is not issued yet." : "Not valued: no bond in its rating group has traded.", {className: "say"}));
-  const [, , , spread, price, lo, hi, lend, cut] = r;
+  const [, , , spread, price, lo, hi, lend, cut, warn, grade, similar] = r;
+  if (warn) box.append(el("p", "Check the last trade. Its price was far from what was expected the day before. It may be a typo, a forced sale or real news, and this valuation relies on it.", {className: "warn"}));
+  const why = similar < 3 ? "Fewer than 3 similar bonds traded in the last 5 days" : r[2] == null ? "This bond and its issuer's other bonds have never traded" : "This bond has not traded for over 120 days";
+  if (grade === "WEAK") box.append(el("p", `Weak evidence. ${why}. The range may be too narrow, so ask a person to review it before lending.`, {className: "warn"}));
   box.append(el("p", `Last traded: ${quiet(r)}`, {className: "note"}),
     el("p", `Worth about ${f(price)}, and 90% likely between ${f(lo)} and ${f(hi)} at its next trade. Lend against ${f(lend)}.`, {className: "say"}));
   const min = Math.min(lo, lend), max = Math.max(hi, lend), pad = (max - min) * .12 || 1, X = v => 10 + 620 * (v - min + pad) / (max - min + 2 * pad);
@@ -65,8 +70,9 @@ function show() {
 <line x1="${X(price)}" x2="${X(price)}" y1="38" y2="92" stroke="#14213a" stroke-width="4"/><line x1="${X(lend)}" x2="${X(lend)}" y1="38" y2="92" stroke="#b4530a" stroke-width="4"/>
 ${label(price, 26, "Price", "#14213a")}${label(lend, 114, "Lend against", "#b4530a")}</svg>`;
   const dl = el("dl", "");
-  for (const [k, v] of [["90% range", `${f(lo)} to ${f(hi)}`], ["Haircut", f(cut) + "%"], ["Extra yield over government bonds", f(spread, 0) + " bp"]]) dl.append(el("dt", k), el("dd", v));
-  box.append(pic, dl, el("p", `The lending value assumes that valuing a bond 1 point too high costs ${D.cOver}, and 1 point too low costs ${D.cUnder}. Higher cost, bigger haircut.`, {className: "note"}));
+  for (const [k, v] of [["90% range", `${f(lo)} to ${f(hi)}`], ["Haircut", f(cut) + "%"], ["Extra yield over government bonds", f(spread, 0) + " bp"],
+    ["Evidence", grade.toLowerCase()], ["Similar bonds traded in the last 5 days", similar]]) dl.append(el("dt", k), el("dd", v));
+  box.append(pic, dl, el("p", `The lending value assumes that valuing a bond 1 point too high costs ${D.cOver}, and 1 point too low costs ${D.cUnder}. Higher cost, bigger haircut. This haircut covers only doubt about today's value. A lender adds more for price falls during the loan and for default.`, {className: "note"}));
 }
 $("q").oninput = list; list(); show();
 </script></body></html>

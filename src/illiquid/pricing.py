@@ -160,5 +160,5 @@ class BatchPricer:
                 s = s + step
                 if np.abs(step).max(initial=0.0) < 1e-13:
                     break
-            out[k] = np.where(ok, s, np.nan)
+            out[k] = np.where(ok & (np.abs(step) < 1e-9), s, np.nan)  # never return an answer that did not settle
         return out
