@@ -19,7 +19,7 @@ Bonds that did not trade at all are not in the report, so the true problem is la
 
 ## Run (one command)
 ```bash
-make run          # Docker: build, 102 tests, simulated backtest, then price 400 sample bonds (15 s once the base images are downloaded; 3 min allowed)
+make run          # Docker: build, 107 tests, simulated backtest, then price 400 sample bonds (15 s once the base images are downloaded; 3 min allowed)
 make run SEED=7   # same, on a market never used during development
 make real         # backtest on real US bond trades, six separate years (about 20 s)
 make value DATA=/path/to/folder   # price your own bonds
@@ -42,8 +42,8 @@ Put three CSV files in one folder. [data/sample](data/sample) is a working examp
 - `rating`: AAA, AA, A or BBB, with or without `+` or `-` (AA+ is compared with the AA group). `sector`: FIN, NBFC, INFRA, PSU, MFG; anything
   else counts as "other". `liquidity_tier`: liquid, medium, illiquid.
 - The last curve date is the valuation date. Only trades **before** it are used. Missing curve days carry the last curve.
-- **The files must already be consistent, because the tool cannot tell if they are not.** Use clean prices (no accrued interest), per 100 of face value,
-  in one currency. One sample bond entered with accrued interest included came out at 105.09 instead of 99.02, with no warning. Leave out callable,
+- **The files must already be consistent, because the tool can rarely tell if they are not.** Use clean prices (no accrued interest), per 100 of face value,
+  in one currency. One sample bond with accrued interest included in all its prices came out at 105.09 instead of 99.02, with no warning. Leave out callable,
   puttable, floating-rate and amortising bonds. Give a restructured bond a new `bond_id`, so old prices are not read under new terms.
 - A bad cell stops the run and names its file and line. Fewer than 200 training or 30 calibration trades is an error.
 - A last trade far from what was expected the day before gets the warning `CHECK_LAST_TRADE`. It ends in `_ISSUER_MOVED` if the
@@ -61,6 +61,8 @@ Put three CSV files in one folder. [data/sample](data/sample) is a working examp
   too, with the warning `PEERS_ROSE` or, for a never-traded bond of that issuer, `ISSUER_ROSE`.
 - `RATING_LEVEL_UNRELIABLE`: no value for a whole rating group when its level rests on at most 3 bonds and one of them has an odd last trade. Without
   this, one typo in a quiet group raised the lending value of 77 other sample bonds by about 9 points.
+- An odd rise of about the accrued interest is named `CHECK_LAST_TRADE_LOOKS_DIRTY` (interest probably included). In simulation, one such entry was named or
+  stopped for 33 of 33 liquid bonds, 20 of 27 medium and 7 of 36 illiquid ones, with 1 false label in 4,800 bonds.
 - `ISSUER_FELL` marks bonds that have not traded since another bond of their issuer fell oddly in the last 30 days. Their price may not show it yet.
 - **Issuer news (`events.csv`).** After a downgrade or distress signal, a bond gets no value (`NEWS_SINCE_LAST_TRADE`) until it trades on a later day,
   because its price would come from before the news. After a default no bond of the issuer is valued (`ISSUER_DEFAULT`), even if it trades: what each
@@ -77,6 +79,7 @@ Put three CSV files in one folder. [data/sample](data/sample) is a working examp
   is untested. In 2021-2025 it was on for 5 of 242 days. It needs 50 trades in those 3 days; with fewer it says it is unavailable.
 - **Trade data alert:** if the newest trade is over a week old, or the last week has under a quarter of the usual trades (when 20 or more are usual), the command and the page say
   so and every bond is `WEAK`. A broken feed would otherwise look like a calm market. It never fired on 1,776 real market days.
+- **Government curve alert:** the same curve for 5 days or more means it stopped updating, so rate moves would look like credit news. Every bond is `WEAK`.
 - Matured or unissued bonds get status `NOT_LIVE`; a rating with no trades at all gets `NO_TRADES_IN_RATING`.
 
 Change the lender's costs with `python -m illiquid value --data DIR --c-over 10 --c-under 1`.
@@ -243,6 +246,8 @@ repository: the Indian table (BSE does not allow republishing its files) and the
   Changing the rating in `bonds.csv` after a downgrade does not help: on 45 sample bonds moved from AA to BBB the price changed by 0.01 (median),
   because each price starts from the bond's own last trade. Enter a `DOWNGRADE` event instead. The tool withholds a value; it does not estimate the size of a
   credit loss or a recovery. That needs default and recovery data by seniority, which we did not have.
+- **Someone can push a price up on purpose.** Two trades on two days, each about 2% higher, raised one quiet sample bond's lending value from 93.34 to 97.05,
+  graded `STRONG`, with no warning. A lender should check who traded, and how much.
 - **A wrong rise too small to be flagged gets through**, and in a quiet rating group it can lift other bonds too. In 404 random extreme markets with one
   added price rise, flagged rises no longer moved another bond's lending value by more than 2.9 points without a warning (8 markets over 1 point).
   Unflagged ones moved at least one lending value by more than 1 point in 86 markets, by far more in crashes or with few trades. Check trades at the source.

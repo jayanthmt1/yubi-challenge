@@ -52,7 +52,7 @@ def main() -> None:
         if out.attrs["recent_misses"] is None:
             print("Market alert unavailable: it needs 50 trades in the last 3 trading days")
         if out.attrs["feed_alert"]:
-            print(out.attrs["feed_alert"].replace("Trade data alert", "TRADE DATA ALERT"))
+            print("ALERT:", out.attrs["feed_alert"])
         print(f"{(out.status == 'OK').sum()} of {len(out)} bonds valued, {out.warning.str.startswith('CHECK').sum()} with an unusual last trade to check, {(out.evidence == 'WEAK').sum()} with weak evidence, {out.status.isin(['NEWS_SINCE_LAST_TRADE', 'ISSUER_DEFAULT']).sum()} withheld after issuer news -> {args.out} (open {html} in a browser)")
     print(f"done in {time.perf_counter() - t0:.1f}s")
 

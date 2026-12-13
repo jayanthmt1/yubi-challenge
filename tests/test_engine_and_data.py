@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from illiquid import conformal as cf
-from illiquid import data_io, engine, features, page, real_data
+from illiquid import data_io, engine, features, page, pricing, real_data
 from illiquid.simulate import make_market
 
 
@@ -517,3 +517,31 @@ def test_trades_after_a_default_do_not_move_other_bonds(folder, tmp_path):
     (tmp_path / "events.csv").write_text(f"issuer_id,date,event\n{issuer},{when},DEFAULT\n")
     mine = t.bond_id.isin(b.bond_id[b.issuer_id == issuer]) & (t.date >= when)
     pd.testing.assert_frame_equal(_value_with(folder, tmp_path, t.assign(clean_price=t.clean_price * np.where(mine, 0.9, 1.0))), _value_with(folder, tmp_path, t))
+
+
+@pytest.mark.parametrize("stuck_days, alert", [(0, False), (4, False), (5, True), (12, True)])
+def test_a_stuck_government_curve_is_reported(folder, tmp_path, stuck_days, alert):
+    c = pd.read_csv(folder / "curve.csv")
+    k = ["b0", "b1", "b2", "tau"]
+    if stuck_days:
+        c.loc[c.index[-stuck_days:], k] = c.loc[c.index[-stuck_days - 1], k].to_numpy()
+    (tmp_path / "bonds.csv").write_text((folder / "bonds.csv").read_text())
+    (tmp_path / "trades.csv").write_text((folder / "trades.csv").read_text())
+    c.to_csv(tmp_path / "curve.csv", index=False)
+    out = engine.value_market(data_io.load_market(tmp_path))
+    assert ("Government curve alert" in page.render(out, 1.0, 5.0)) == alert == (out.evidence == "WEAK").all()
+
+
+def test_a_last_price_with_accrued_interest_included_is_named_and_not_lent_on(folder, tmp_path):
+    t = pd.read_csv(folder / "trades.csv")
+    last_day = pd.read_csv(folder / "curve.csv").date.max()
+    t, m = t[t.date < last_day], data_io.load_market(folder)
+    last = t.groupby("bond_id").tail(1)
+    accrued = pd.Series([pricing.accrued(m.bond_objs[b], pd.Timestamp(d).date()) for b, d in zip(last.bond_id, last.date)], last.index)
+    recent = last.date >= str((pd.Timestamp(last_day) - pd.Timedelta(days=5)).date())
+    i = accrued[recent & (accrued > 2)].index[0]
+    bond, clean = str(t.bond_id[i]), _value_with(folder, tmp_path, t)
+    t.loc[i, "clean_price"] += accrued[i]
+    out = _value_with(folder, tmp_path, t)
+    assert clean.warning[bond] == "" and out.warning[bond] == "CHECK_LAST_TRADE_LOOKS_DIRTY" and out.lending_held[bond]
+    assert out.lending_value[bond] == pytest.approx(clean.lending_value[bond], abs=1)

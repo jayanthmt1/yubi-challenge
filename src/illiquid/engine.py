@@ -238,6 +238,27 @@ def feed_alert(trades: pd.DataFrame, n_days: int) -> str:
             "Check the data feed before using these values.")
 
 
+def curve_alert(m) -> str:
+    """Curve parameters never repeat exactly on a new day, so the same curve for 5 days or more (longer than a holiday weekend)
+    means it stopped updating. Rate moves since then would be read as credit news."""
+    curve = m.curve[["b0", "b1", "b2", "tau"]].to_numpy()
+    same = (curve == curve[-1]).all(axis=1)
+    days = len(same) - 1 - (np.flatnonzero(~same).max() + 1 if (~same).any() else 0)
+    return "" if days < 5 else f"Government curve alert: the curve has not changed for {days} days. Update curve.csv before using these values."
+
+
+def dirty_looking(m, f: pd.DataFrame, eng: Engine) -> np.ndarray:
+    """Bonds whose last price is above the expected one by about the accrued interest (at least 1 point): perhaps entered with the
+    interest included. Noise can match it by chance, so this only explains a trade already flagged as odd. One such trade stands out; a bond always entered that way does not."""
+    last = f[f.anchor.notna()].groupby("bond_id").tail(1)
+    ids, days = last.bond_id.to_numpy(), last.day.to_numpy()
+    extra = last.clean_price.to_numpy() - prices(m, ids, days, eng.predict(last)[0.5].to_numpy())
+    accrued = np.array([pricing.accrued(m.bond_objs[b], m.date(d)) for b, d in zip(ids, days)])
+    out = np.zeros(len(m.bonds), dtype=bool)
+    out[ids] = (accrued >= 1) & (np.abs(extra - accrued) < np.maximum(0.25 * accrued, 0.3))
+    return out
+
+
 def withheld(m) -> np.ndarray:
     """Why a bond gets no value after bad news about its issuer, "" if it does. Our price starts from the last trade, so it
     knows nothing of news since then: no value until the bond itself trades on a later day. After a default no bond of the
@@ -263,10 +284,11 @@ def value_market(m, seed: int = 0, c_under: float = 1.0, c_over: float = 5.0) ->
                                 queries=pd.DataFrame({"day": day, "bond_id": np.arange(len(m.bonds))}))
     ok = live & q.anchor.notna().to_numpy()
     comparables = count_comparables(m, day)
-    misses, feed = recent_misses(f, eng, m.n_days), feed_alert(m.trades, m.n_days)
+    misses, feed = recent_misses(f, eng, m.n_days), " ".join(filter(None, [feed_alert(m.trades, m.n_days), curve_alert(m)]))
     # in a crisis all bonds move together, so many comparables are no comfort: on COVID alert days even STRONG ranges covered 65%
     grade = "WEAK" if market_alert(misses) or feed else evidence_grade(q.raw_days_since_last, has_fresh_siblings(m), comparables)
     warning, rise = last_trade_warnings(m, f, eng)
+    warning[rise & dirty_looking(m, f, eng)] = "CHECK_LAST_TRADE_LOOKS_DIRTY"
     out = pd.DataFrame({"bond_id": m.bonds.get("external_id", m.bonds.bond_id), "valuation_date": today,
                         "status": np.where(ok, "OK", np.where(live, "NO_TRADES_IN_RATING", "NOT_LIVE")),
                         "warning": np.where(ok, warning, ""),

@@ -26,7 +26,7 @@ Price = cash flows discounted at the government curve + credit spread. We predic
 - **Conformal calibration** by days silent corrects the ranges. After each day, ranges widen if they missed too often and tighten if too rarely.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-102 tests check that:
+107 tests check that:
 - price falls as spread rises
 - low ≤ lending value ≤ price ≤ high (at 5:1, unless held), and higher confidence is never narrower
 - corrupting future trades changes no earlier result
