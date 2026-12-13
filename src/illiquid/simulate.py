@@ -46,6 +46,7 @@ class Market:
     shock_day: int | None
     bond_objs: list
     base_date: date = BASE_DATE
+    events: pd.DataFrame | None = None  # bad news the lender told us: (issuer_id, day, event)
 
     def date(self, day: int) -> date:
         return self.base_date + timedelta(days=int(day))

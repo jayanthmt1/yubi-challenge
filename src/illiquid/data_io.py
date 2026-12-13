@@ -3,6 +3,7 @@
 bonds.csv : bond_id, issuer_id, rating, sector, coupon, frequency, issue_date, maturity_date, issue_size_cr, liquidity_tier
 trades.csv: date, bond_id, clean_price   (per 100 face; extra columns are ignored)
 curve.csv : date, b0, b1, b2, tau        (Nelson-Siegel, continuous compounding; the LAST date is the valuation date)
+events.csv: issuer_id, date, event       (optional: bad news about an issuer, one of EVENTS)
 """
 from pathlib import Path
 
@@ -17,7 +18,9 @@ COLUMNS = {
               "issue_size_cr", "liquidity_tier"],
     "trades": ["date", "bond_id", "clean_price"],
     "curve": ["date", "b0", "b1", "b2", "tau"],
+    "events": ["issuer_id", "date", "event"],
 }
+EVENTS = ("DOWNGRADE", "DISTRESS", "DEFAULT")
 NUMERIC = {"coupon", "frequency", "issue_size_cr", "clean_price", "b0", "b1", "b2", "tau"}
 
 
@@ -28,7 +31,7 @@ def _read(folder: Path, name: str) -> pd.DataFrame:
     missing = [c for c in COLUMNS[name] if c not in df.columns]
     if missing:
         raise ValueError(f"{path.name}: missing columns {missing}")
-    if df.empty:
+    if df.empty and name != "events":  # no news is fine
         raise ValueError(f"{path.name}: no rows")
     df = df[COLUMNS[name]].copy()
     for c in df.columns:
@@ -102,6 +105,13 @@ def load_market(folder) -> Market:
     t["observed_spread"] = spreads.round(8)
     t = t[t.day < n_days].sort_values("day", kind="stable").reset_index(drop=True)
     m.trades = t[["day", "bond_id", "clean_price", "observed_spread"]]
+    if (folder / "events.csv").exists():
+        e = _read(folder, "events")
+        e["event"] = e.event.str.upper()
+        _reject("events.csv", ~e.event.isin(EVENTS), f"event must be one of {EVENTS}", e.event)
+        _reject("events.csv", ~e.issuer_id.isin(b.issuer_id), "issuer_id is not in bonds.csv", e.issuer_id)
+        e = e.assign(day=(e.date - start).dt.days, issuer_id=e.issuer_id.map(dict(zip(b.issuer_id, bonds.issuer_id))))
+        m.events = e[e.day <= n_days]  # news after the valuation date was not known yet
     return m
 
 

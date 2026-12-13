@@ -28,7 +28,7 @@ const ok = D.rows.filter(r => r[1] === "OK");
 let by = 2, down = true, picked = ok.reduce((a, r) => !a || (r[2] ?? -1) > (a[2] ?? -1) ? r : a, null) || D.rows[0];
 const el = (tag, text, props = {}) => Object.assign(document.createElement(tag), {textContent: text}, props);
 const mid = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : null;
-$("sum").textContent = `${ok.length} of ${D.rows.length} bonds valued for ${D.date}. Typical haircut ${f(mid(ok.map(r => r[8])))}%. ${D.rows.filter(r => r[9]).length} to check for an unusual last trade, ${ok.filter(r => r[10] === "WEAK").length} with weak evidence. Prices per 100 of face value.`
+$("sum").textContent = `${ok.length} of ${D.rows.length} bonds valued for ${D.date}. Typical haircut ${f(mid(ok.map(r => r[8])))}%. ${D.rows.filter(r => r[9].startsWith("CHECK")).length} to check for an unusual last trade, ${ok.filter(r => r[10] === "WEAK").length} with weak evidence. Prices per 100 of face value.`
   + (D.misses == null || D.alert ? "" : ` Market looks normal: ${Math.round(D.misses * 100)}% of recent trades fell outside their 90% range.`);
 if (D.alert) { $("alert").hidden = false; $("alert").textContent = D.alert; }
 
@@ -55,10 +55,15 @@ function list() {
 function show() {
   const r = picked, box = $("one"); box.replaceChildren(); if (!r) return;
   box.append(el("h2", "Bond " + r[0]));
-  if (r[1] !== "OK") return box.append(el("p", r[1] === "NOT_LIVE" ? "Not valued: this bond has matured or is not issued yet." : "Not valued: no bond in its rating group has traded.", {className: "say"}));
-  const [, , , spread, price, lo, hi, lend, cut, warn, grade, similar] = r;
-  if (warn) box.append(el("p", "Check the last trade. Its price was far from what was expected the day before. It may be a typo, a forced sale or real news, and this valuation relies on it.", {className: "warn"}));
-  const why = similar < 3 ? "Fewer than 3 similar bonds traded in the last 5 days" : r[2] == null ? "This bond and its issuer's other bonds have never traded" : "This bond has not traded for over 120 days";
+  if (r[1] !== "OK") return box.append(el("p", ({
+    NOT_LIVE: "Not valued: this bond has matured or is not issued yet.",
+    NEWS_SINCE_LAST_TRADE: "No value given: there is bad news about its issuer and this bond has not traded since. An older price would be misleading. Do a credit check.",
+    ISSUER_DEFAULT: "No value given: its issuer has defaulted. What each of its bonds is worth now depends on its seniority and security, so ask a recovery specialist.",
+  })[r[1]] || "Not valued: no bond in its rating group has traded.", {className: "say"}));
+  const [, , , spread, price, lo, hi, lend, cut, warn, grade, similar, held] = r;
+  if (warn === "ISSUER_FELL") box.append(el("p", "Check the issuer. Another of its bonds fell sharply after this one last traded, and this price may not show it yet.", {className: "warn"}));
+  else if (warn) box.append(el("p", "Check the last trade. Its price was far from what was expected the day before, and this valuation relies on it. " + (warn.endsWith("MOVED") ? "Its issuer's other bonds moved the same way, so it may be real news about the issuer." : warn.endsWith("CALM") ? "Its issuer's other bonds did not move with it, so it may be a typo or a forced sale." : "No other bond of its issuer traded around then, so there is no second opinion.") + (held ? " The lending value is held at its level from before that trade until a trade on a later day agrees." : ""), {className: "warn"}));
+  const why = D.alert ? "The whole market is moving abnormally, so past patterns may not hold" : similar < 3 ? "Fewer than 3 similar bonds traded in the last 5 days" : r[2] == null ? "This bond and its issuer's other bonds have never traded" : "This bond has not traded for over 120 days";
   if (grade === "WEAK") box.append(el("p", `Weak evidence. ${why}. The range may be too narrow, so ask a person to review it before lending.`, {className: "warn"}));
   box.append(el("p", `Last traded: ${quiet(r)}`, {className: "note"}),
     el("p", `Worth about ${f(price)}, and 90% likely between ${f(lo)} and ${f(hi)} at its next trade. Lend against ${f(lend)}.`, {className: "say"}));

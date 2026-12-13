@@ -19,7 +19,7 @@ Bonds that did not trade at all are not in the report, so the true problem is la
 
 ## Run (one command)
 ```bash
-make run          # Docker: build, 79 tests, simulated backtest, then price 400 sample bonds (15 s once the base images are downloaded; 3 min allowed)
+make run          # Docker: build, 90 tests, simulated backtest, then price 400 sample bonds (15 s once the base images are downloaded; 3 min allowed)
 make run SEED=7   # same, on a market never used during development
 make real         # backtest on real US bond trades, six separate years (about 20 s)
 make value DATA=/path/to/folder   # price your own bonds
@@ -36,17 +36,32 @@ Put three CSV files in one folder. [data/sample](data/sample) is a working examp
 | `bonds.csv` | `bond_id, issuer_id, rating, sector, coupon, frequency, issue_date, maturity_date, issue_size_cr, liquidity_tier` |
 | `trades.csv` | `date, bond_id, clean_price` (per 100 face) |
 | `curve.csv` | `date, b0, b1, b2, tau` (Nelson-Siegel, continuous compounding) |
+| `events.csv` (optional) | `issuer_id, date, event`: bad news about an issuer, `DOWNGRADE`, `DISTRESS` or `DEFAULT` |
 
 - Dates are `YYYY-MM-DD`; `coupon` is a fraction (0.085 = 8.5%); `frequency` is 1, 2 or 4.
 - `rating`: AAA, AA, A or BBB, with or without `+` or `-` (AA+ is compared with the AA group). `sector`: FIN, NBFC, INFRA, PSU, MFG; anything
   else counts as "other". `liquidity_tier`: liquid, medium, illiquid.
 - The last curve date is the valuation date. Only trades **before** it are used. Missing curve days carry the last curve.
 - A bad cell stops the run and names its file and line. Fewer than 200 training or 30 calibration trades is an error.
-- A last trade far from what was expected the day before gets the warning `CHECK_LAST_TRADE`. It never changes a price.
+- A last trade far from what was expected the day before gets the warning `CHECK_LAST_TRADE`. It ends in `_ISSUER_MOVED` if the
+  issuer's other bonds moved the same way (so it may be real news), `_ISSUER_CALM` if they did not (it may be a typo or a forced sale), or nothing
+  if none of them traded. In 2021-2025, 177 real trades were this odd: at the next trade 37% had kept the move and 34% had bounced back. With a calm
+  issuer 62% bounced back (50 trades), with moving ones 25% (28). In COVID the clue hardly helped. It never changes a price: following the odd
+  trade gave a smaller next error than ignoring it (median 36 bp against 45).
+- After an odd price **rise** the lending value is held at its level from before that trade, moved with the rating group, until a trade on a later day
+  agrees (`lending_held`). On 67 such real trades in 2021-2025 this cut the lending loss per 100 from 12.9 to 4.1, and in COVID (101 trades) from 46.7
+  to 28.2. A held value may sit below the 90% range. The results tables below do not include this. Rerun: `scripts/odd_trades.py`.
+- `ISSUER_FELL` marks bonds that have not traded since another bond of their issuer fell oddly in the last 30 days. Their price may not show it yet.
+- **Issuer news (`events.csv`).** After a downgrade or distress signal, a bond gets no value (`NEWS_SINCE_LAST_TRADE`) until it trades on a later day,
+  because its price would come from before the news. After a default no bond of the issuer is valued (`ISSUER_DEFAULT`), even if it trades: what each
+  is worth depends on its seniority and security, which the tool does not know, and one shared number would be wrong.
 - Every price has an `evidence` grade for what it was compared with. `STRONG`: the bond traded in the last 30 days. `FAIR`: silent 31-120 days, or
   never traded but its issuer's other bonds have. `WEAK`: silent longer, or never traded with no such bonds, or fewer than 3 other bonds of its rating
   traded in the last 5 days. `WEAK` means ask a person before lending. In thin simulated markets not used to set the rule, 90% ranges covered
   90-94% for `STRONG` and `FAIR` and 86-90% for `WEAK`. It is a label and never changes a price.
+  While the market alert below is on, every bond is `WEAK`: bonds then move together, so many comparables are not many independent clues. On real trades,
+  the errors of 100 bonds in one risk group on one day carry about as much information as 6 independent ones. On COVID alert days 90% ranges covered
+  65% even for `STRONG` bonds, against 94% on the other COVID days.
 - **Market alert:** if more than 25% of trades in the last 3 trading days fell outside their 90% range (normal is 10%), the command and the page
   say so. On real trades it fires from 6 March 2020 in the COVID crash, and on 5 of 242 days in 2021-2025.
 - Matured or unissued bonds get status `NOT_LIVE`; a rating with no trades at all gets `NO_TRADES_IN_RATING`.
@@ -209,6 +224,12 @@ repository: the Indian table (BSE does not allow republishing its files) and the
 - **A wrong but believable last price misleads us.** Our price follows a bond's last trade closely: if that trade is 3% off, so are we, and the
   range does not show it. The warning catches a 3% error on all liquid bonds tested and 86% of medium ones, but only 5% of illiquid ones, where
   there is little to compare with. Impossible prices stop the run instead.
+- **Sudden trouble at an issuer.** The tool reads trades only: it does not watch the news. Someone must enter it in `events.csv`. If nobody does, it cannot know.
+  If one falls, its silent bonds are flagged but their prices hardly move, so a person must decide.
+  Changing the rating in `bonds.csv` after a downgrade does not help: on 45 sample bonds moved from AA to BBB the price changed by 0.01 (median),
+  because each price starts from the bond's own last trade. Enter a `DOWNGRADE` event instead. The tool withholds a value; it does not estimate the size of a
+  credit loss or a recovery. That needs default and recovery data by seniority, which we did not have.
+- **Trade size is not used.** The US file has no sizes and BSE gives monthly totals, so a size rule could not be tested.
 - **Very long silence.** On real US trades in 2021-2025, ranges covered 91% for bonds silent 61-120 days (313 trades) but 84% beyond 120 days
   (131 trades): too confident there.
 - **Where there is almost nothing to compare with, ranges are too narrow.** In simulation, when one rating group almost never trades, its 90%

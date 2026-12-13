@@ -6,7 +6,7 @@ import pandas as pd
 
 from illiquid.engine import market_alert
 
-FIELDS = ["bond_id", "status", "days_since_last_trade", "spread_bp", "price", "price_low_90", "price_high_90", "lending_value", "haircut_pct", "warning", "evidence", "comparable_bonds"]
+FIELDS = ["bond_id", "status", "days_since_last_trade", "spread_bp", "price", "price_low_90", "price_high_90", "lending_value", "haircut_pct", "warning", "evidence", "comparable_bonds", "lending_held"]
 
 
 def render(values: pd.DataFrame, c_under: float, c_over: float) -> str:

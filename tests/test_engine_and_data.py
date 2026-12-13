@@ -132,7 +132,7 @@ def test_matured_bond_and_never_traded_bond(folder, tmp_path):
     ("curve", "tau", "0", "curve.csv line 2: tau must be positive"),
 ])
 def test_bad_input_is_rejected_with_its_line(folder, tmp_path, file, column, value, message):
-    for n in data_io.COLUMNS:
+    for n in ("bonds", "trades", "curve"):
         df = pd.read_csv(folder / f"{n}.csv", dtype=str)
         if n == file:
             df.loc[0, column] = value
@@ -142,7 +142,7 @@ def test_bad_input_is_rejected_with_its_line(folder, tmp_path, file, column, val
 
 
 def test_too_few_trades_is_an_error_not_a_guess(folder, tmp_path):
-    for n in data_io.COLUMNS:
+    for n in ("bonds", "trades", "curve"):
         df = pd.read_csv(folder / f"{n}.csv")
         (df.iloc[:20] if n == "trades" else df).to_csv(tmp_path / f"{n}.csv", index=False)
     with pytest.raises(ValueError, match="not enough trades"):
@@ -248,7 +248,7 @@ def test_a_believable_but_wrong_last_price_is_flagged_and_nothing_else_is(folder
     t.to_csv(tmp_path / "trades.csv", index=False)
     out = engine.value_market(data_io.load_market(tmp_path))
     bond = str(t.bond_id[i])
-    assert (out.set_index("bond_id").warning[bond]) == "CHECK_LAST_TRADE"
+    assert out.set_index("bond_id").warning[bond].startswith("CHECK_LAST_TRADE")
     assert (valued.warning != "").mean() < 0.03 and (out.warning != "").sum() <= (valued.warning != "").sum() + 1
 
 
@@ -258,6 +258,7 @@ def test_market_alarm_fires_in_a_crash_and_not_in_calm_or_long_after(tmp_path, s
     out = engine.value_market(data_io.load_market(tmp_path))
     assert bool(engine.market_alert(out.attrs["recent_misses"])) == alarm
     assert ("Market alert" in page.render(out, 1.0, 5.0)) == alarm
+    assert (out.evidence[out.status == "OK"] == "WEAK").all() == alarm  # no price is called well supported in a crisis
 
 
 def test_market_alarm_stays_quiet_without_enough_trades(small_features):
@@ -292,3 +293,104 @@ def test_a_bond_is_not_its_own_comparable(folder):
     for i in range(len(m.bonds)):
         same = [j for j in traded if j != i and m.bonds.rating[j] == m.bonds.rating[i]]
         assert engine.count_comparables(m, m.n_days)[i] == len(same)
+
+
+def _busiest_issuer(folder):
+    """Trades before the valuation day, the last trades of the issuer with most bonds traded lately, the newest one, the last day."""
+    b, t = pd.read_csv(folder / "bonds.csv").set_index("bond_id"), pd.read_csv(folder / "trades.csv")
+    last_day = pd.read_csv(folder / "curve.csv").date.max()
+    t = t[t.date < last_day]
+    last = t.groupby("bond_id").tail(1)
+    last = last[last.date >= str((pd.Timestamp(last_day) - pd.Timedelta(days=4)).date())]
+    issuer = last.bond_id.map(b.issuer_id)
+    family = last[issuer == issuer.value_counts().index[0]]
+    assert len(family) >= 3
+    return t, family, family.date.idxmax(), last_day
+
+
+def _value_with(folder, tmp_path, trades):
+    for n in ("bonds", "curve"):
+        (tmp_path / f"{n}.csv").write_text((folder / f"{n}.csv").read_text())
+    trades.to_csv(tmp_path / "trades.csv", index=False)
+    return engine.value_market(data_io.load_market(tmp_path)).set_index("bond_id")
+
+
+@pytest.mark.parametrize("whole_issuer, clue", [(False, "CHECK_LAST_TRADE_ISSUER_CALM"), (True, "CHECK_LAST_TRADE_ISSUER_MOVED")])
+def test_warning_says_if_the_issuers_other_bonds_fell_too(folder, tmp_path, whole_issuer, clue):
+    """The same 8% fall in one bond: a lone odd trade, or every bond of the issuer falling together."""
+    t, family, newest, _ = _busiest_issuer(folder)
+    t.loc[family.index if whole_issuer else [newest], "clean_price"] *= 0.92
+    out = _value_with(folder, tmp_path, t)
+    assert out.warning[str(t.bond_id[newest])] == clue
+
+
+def test_a_doubtful_rise_cannot_raise_the_lending_value_until_another_trade_agrees(folder, tmp_path):
+    t, _, newest, last_day = _busiest_issuer(folder)
+    two_ago, one_ago = [str((pd.Timestamp(last_day) - pd.Timedelta(days=k)).date()) for k in (2, 1)]
+    t = t[~((t.bond_id == t.bond_id[newest]) & (t.date >= two_ago) & (t.index != newest))]
+    t.loc[newest, "date"] = two_ago
+    bond, normal = str(t.bond_id[newest]), _value_with(folder, tmp_path, t)
+    t.loc[newest, "clean_price"] *= 1.08
+    odd = _value_with(folder, tmp_path, t)
+    assert odd.lending_held[bond] and not normal.lending_held[bond] and odd.warning[bond].startswith("CHECK_LAST_TRADE")
+    assert odd.price[bond] > 1.05 * normal.price[bond]  # the price still shows what the market last paid
+    assert odd.lending_value[bond] == pytest.approx(normal.lending_value[bond], rel=0.01)
+    twice = _value_with(folder, tmp_path, pd.concat([t, t.loc[[newest]]]))  # the same typo entered twice in a day confirms nothing
+    assert twice.lending_held[bond]
+    agreed = _value_with(folder, tmp_path, pd.concat([t, t.loc[[newest]].assign(date=one_ago)]))
+    assert not agreed.lending_held[bond] and agreed.lending_value[bond] > 1.05 * normal.lending_value[bond]
+
+
+def test_silent_bonds_are_warned_when_their_issuer_falls(folder, tmp_path):
+    """Trouble at the issuer: its bonds that traded all fall 8%. One bond has no recent trade, so its own data shows nothing."""
+    t, family, newest, _ = _busiest_issuer(folder)
+    silent = family.bond_id[family.index != newest].iloc[0]
+    t = t[~((t.bond_id == silent) & (t.date >= family.date.min()))]
+    calm = _value_with(folder, tmp_path, t)
+    t.loc[[i for i in family.index if i in t.index], "clean_price"] *= 0.92
+    out = _value_with(folder, tmp_path, t)
+    assert calm.warning[str(silent)] == "" and out.warning[str(silent)] == "ISSUER_FELL"
+    assert set(out.index[out.warning == "ISSUER_FELL"]) <= set(pd.read_csv(folder / "bonds.csv", dtype=str).pipe(
+        lambda b: b.bond_id[b.issuer_id == b.issuer_id[b.bond_id == str(silent)].iloc[0]]))
+
+
+def _with_news(folder, tmp_path, event, days_ago):
+    """Value the market with one event about the busiest issuer. Returns (values, its bond ids, their last trade dates, the event's date)."""
+    t, family, _, last_day = _busiest_issuer(folder)
+    b = pd.read_csv(folder / "bonds.csv")
+    issuer = b.issuer_id[b.bond_id == family.bond_id.iloc[0]].iloc[0]
+    when = str((pd.Timestamp(last_day) - pd.Timedelta(days=days_ago)).date())
+    (tmp_path / "events.csv").write_text(f"issuer_id,date,event\n{issuer},{when},{event}\n")
+    ids = b.bond_id[b.issuer_id == issuer]
+    return _value_with(folder, tmp_path, t), ids.astype(str).tolist(), t.groupby("bond_id").date.max().reindex(ids).to_numpy(), when
+
+
+@pytest.mark.parametrize("event", ["DOWNGRADE", "distress"])
+def test_no_value_after_bad_news_until_the_bond_trades_again(folder, valued, tmp_path, event):
+    out, ids, last, when = _with_news(folder, tmp_path, event, days_ago=2)
+    traded_since = np.array([isinstance(d, str) and d > when for d in last])
+    assert traded_since.any() and not traded_since.all()  # the test covers both kinds
+    mine = out.loc[ids]
+    assert (mine.status[traded_since] == "OK").all() and (mine.status[~traded_since] == "NEWS_SINCE_LAST_TRADE").all()
+    assert mine.loc[~traded_since, ["price", "price_low_90", "price_high_90", "lending_value", "haircut_pct"]].isna().all().all()
+    others = [i for i in out.index if i not in ids]
+    pd.testing.assert_frame_equal(out.loc[others], valued.set_index("bond_id").loc[others])
+
+
+def test_after_a_default_no_bond_of_the_issuer_is_valued_even_if_it_trades(folder, tmp_path):
+    out, ids, *_ = _with_news(folder, tmp_path, "DEFAULT", days_ago=30)
+    assert (out.status[ids] == "ISSUER_DEFAULT").all() and out.loc[ids, ["price", "lending_value"]].isna().all().all()
+    assert "seniority" in page.render(out.reset_index(), 1.0, 5.0)
+
+
+def test_news_after_the_valuation_date_is_not_used(folder, valued, tmp_path):
+    out, *_ = _with_news(folder, tmp_path, "DEFAULT", days_ago=-1)
+    pd.testing.assert_frame_equal(out.reset_index(), valued)
+
+
+@pytest.mark.parametrize("row, message", [("NOBODY,2024-03-01,DEFAULT", "events.csv line 2: issuer_id is not in bonds.csv"),
+                                          ("0,2024-03-01,RUMOUR", "events.csv line 2: event must be one of"), ("0,01/03/2024,DEFAULT", "events.csv line 2: bad date")])
+def test_a_bad_events_file_stops_the_run(folder, tmp_path, row, message):
+    (tmp_path / "events.csv").write_text(f"issuer_id,date,event\n{row}\n")
+    with pytest.raises(ValueError, match=message):
+        _value_with(folder, tmp_path, pd.read_csv(folder / "trades.csv"))
