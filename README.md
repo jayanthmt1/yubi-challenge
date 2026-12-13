@@ -19,7 +19,7 @@ Bonds that did not trade at all are not in the report, so the true problem is la
 
 ## Run (one command)
 ```bash
-make run          # Docker: build, 107 tests, simulated backtest, then price 400 sample bonds (15 s once the base images are downloaded; 3 min allowed)
+make run          # Docker: build, 107 tests, simulated backtest, then price 400 sample bonds (25 s once the base images are downloaded; 3 min allowed)
 make run SEED=7   # same, on a market never used during development
 make real         # backtest on real US bond trades, six separate years (about 20 s)
 make value DATA=/path/to/folder   # price your own bonds
