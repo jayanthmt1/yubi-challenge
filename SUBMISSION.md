@@ -16,7 +16,7 @@ A lender is offered a bond silent for 100 days.
 **Key trade-off:** valuing too high costs more than too low. At 5:1, the best value is the 1/(1+5) = 17th percentile of the price (the newsvendor rule).
 
 ## 3. User Interface Design
-Command line and CSV, plus one HTML page of every bond's values.
+Command line, CSV and one HTML page of every bond.
 
 ## 4. System Architecture & Technical Approach
 Price = cash flows discounted at the government curve + credit spread. We predict the spread.
@@ -26,18 +26,18 @@ Price = cash flows discounted at the government curve + credit spread. We predic
 - **Conformal calibration** by days silent corrects the ranges. After each day, ranges widen if they missed too often and tighten if too rarely.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-90 tests check that:
+102 tests check that:
 - price falls as spread rises
 - low ≤ lending value ≤ price ≤ high (at 5:1, unless held), and higher confidence is never narrower
 - corrupting future trades changes no earlier result
 - malformed inputs stop the run; odd trades, weak evidence and abnormal markets raise warnings
-- after an odd price rise, the old lending value is held until a later trade agrees
+- after an odd price rise, lending ignores it until another day's trade agrees
 - after issuer bad news (`events.csv`) a bond gets no value until it trades; after default, none
 
-Ten models train in parallel; results repeat exactly.
+Ten models train in parallel; results repeat.
 
 ## 6. Empirical Benchmarks & Performance Metrics
-**Real US corporate bond trades** (OSBAP/TRACE): six one-year windows, 2,000 random recently traded bonds each, last 73 days tested. Design fixed on 2018, then each window run once (losses re-measured after Flaw 2).
+**Real US corporate bond trades** (OSBAP/TRACE): six one-year windows, 2,000 random recently traded bonds each, last 73 days tested. Design fixed on 2018, then each window run once. Warnings came later and change no figure here.
 
 **Indian bonds** (BSE, monthly average yields): same engine, untuned, 1,312 forecasts, October–November 2026.
 
@@ -51,11 +51,11 @@ Ten models train in parallel; results repeat exactly.
 
 **Simulated,** never-traded bonds: 12.1 bp error; rating average 42.4.
 
-`make run` takes 15 s (Apple M4); pricing 400 bonds, 0.3 s.
+`make run` takes 15 s; pricing 400 bonds, 0.3 s.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 - **The model's gain is modest:** 9% lower loss than the last trade with the same haircut, more on stale bonds. Daily adjustment pulls any forecast towards 90%; a better model narrows the range.
-- The first days of a crash stay uncovered. In COVID, the alert fires from 6 March 2020.
+- The first days of a crash stay uncovered. In COVID, the alert was on from 5 March 2020, the first day testable.
 - **At 10× (4,000 bonds, 192,000 trades)** a run takes 2.5 s, down from 23.7 s, by solving spreads together. Training is now the bottleneck: train nightly.
 - **Limits:** the haircut covers doubt about today's value, not price falls during the loan or default. The Indian test is monthly, one period. For fresh bonds, the last price is as good.
 

@@ -14,6 +14,8 @@ ALPHAS = tuple(round(1 - c, 10) for c in CONFIDENCE)
 SPREAD_CLIP = (-0.20, 0.60)
 TAU = "tau"  # key of the one-sided decision offset, next to the alphas
 MIN_TRAIN, MIN_CAL = 200, 30
+SMALL = 0.5  # an odd trade below half the bond's usual daily volume is called small
+HOLD_FROM = 0.0005  # act on another bond's odd rise only if it moves a lending spread by 5 bp
 NEWS_DAYS = 30  # how long one bond's odd fall warns about the issuer's silent bonds
 MIN_COMPARABLES, FRESH_DAYS, STALE_DAYS = 3, 30, 120  # see evidence_grade
 ALARM_DAYS, ALARM_SHARE, ALARM_MIN_TRADES = 3, 0.25, 50  # 90% ranges should miss 10%; see market_alert
@@ -93,7 +95,7 @@ def fit(f: pd.DataFrame, n_days: int, q_star: float, seed: int) -> Engine:
         eng.static[key] = conformal.group_offsets(s[cal], groups[cal], alpha)
         eng.online[key] = conformal.track_offsets(s, days, groups, alpha, eng.static[key], w["t2"], n_days)
     if any(np.isinf(offset) for offset, _ in eng.static[TAU].values()):  # too extreme for the data: an error, not a guess
-        smallest = min(int((groups[cal] == g).sum()) for g, (_, source) in eng.static[TAU].items() if source == "group")
+        smallest = min(int((groups[cal] == g).sum()) for g, (_, source) in eng.static[TAU].items() if source == "group") if any(s == "group" for _, s in eng.static[TAU].values()) else int(cal.sum())
         raise ValueError(f"not enough trades for this cost ratio: a 1-in-{1 / q_star:.0f} lending value needs about {1 / q_star:.0f} "
                          f"calibration trades in every group, the smallest has {smallest}")
     return eng
@@ -109,16 +111,26 @@ def unusual_last_trades(f: pd.DataFrame, eng: Engine) -> np.ndarray:
     return last.bond_id.to_numpy()[np.maximum(lo - y, y - hi) > hi - lo]
 
 
+def _small_last_day(trades: pd.DataFrame) -> set:
+    """Bonds whose volume on their last trading day was below half their usual (median) volume on the days before. Empty without sizes.
+    On real trades in 2021-2025 an odd price on such a day bounced back far more often (scripts/odd_trades.py)."""
+    if "size_cr" not in trades:
+        return set()
+    daily = trades.groupby(["bond_id", "day"], as_index=False).size_cr.sum(min_count=1)
+    newest = daily.day == daily.groupby("bond_id").day.transform("max")
+    last, usual = daily[newest].set_index("bond_id").size_cr, daily[~newest].groupby("bond_id").size_cr.median()
+    return set(last.index[last < SMALL * usual.reindex(last.index)])  # no size on the last day: not judged
+
+
 def last_trade_warnings(m, f: pd.DataFrame, eng: Engine) -> tuple[np.ndarray, np.ndarray]:
-    """(warning, hold) for each bond; "" and NaN if its last trade looks normal. A single odd trade cannot say whether it is a mistake or
+    """(warning, doubtful rise) for each bond; "" and False if its last trade looks normal. A single odd trade cannot say whether it is a mistake or
     news about the issuer, so the warning adds what the issuer's other bonds did in the 5 days up to it: their typical
     surprise was at least a quarter as large and in the same direction (MOVED), or it was not (CALM). No price changes.
-    hold: after an odd price RISE, the lending spread from just before it, over the rating index. Lending on the new price
-    would be the costly mistake, so the old value stays until a trade on a later day agrees. An odd fall needs no hold: it already
-    lowers the lending value. It does warn about the issuer's bonds that have not traded since (ISSUER_FELL)."""
-    issuer, out, hold = m.bonds.issuer_id.to_numpy(), np.full(len(m.bonds), "", dtype=object), np.full(len(m.bonds), np.nan)
+    An odd price RISE is the costly mistake to lend on, so value_market does not (see held_lending_spread). An odd fall
+    already lowers the lending value. It does warn about the issuer's bonds that have not traded since (ISSUER_FELL)."""
+    issuer, out, rise = m.bonds.issuer_id.to_numpy(), np.full(len(m.bonds), "", dtype=object), np.zeros(len(m.bonds), dtype=bool)
     last_day = m.trades.groupby("bond_id").day.max().reindex(range(len(m.bonds)), fill_value=-1).to_numpy()
-    fell = []
+    fell, small = [], _small_last_day(m.trades)
     f = f[f.anchor.notna()]
     for b in unusual_last_trades(f, eng):
         day = f.day[f.bond_id == b].max()
@@ -126,20 +138,66 @@ def last_trade_warnings(m, f: pd.DataFrame, eng: Engine) -> tuple[np.ndarray, np
         surprise = (near.y - eng.predict(near)[0.5]).groupby(near.bond_id).last()
         others = surprise.drop(b)
         out[b] = "CHECK_LAST_TRADE" + ("" if others.empty else "_ISSUER_MOVED" if others.median() / surprise[b] >= 0.25 else "_ISSUER_CALM")
+        out[b] += "_SMALL_SIZE" if b in small else ""
         if surprise[b] < 0:  # spread down = price up
-            row = f[f.bond_id == b].tail(1)
-            hold[b] = eng.lending_spread(eng.predict(row), row)[0] - row.index_level.iloc[0]
-        elif day >= m.n_days - NEWS_DAYS and not out[b].endswith("CALM"):
+            rise[b] = True
+        elif day >= m.n_days - NEWS_DAYS and "CALM" not in out[b]:
             fell.append((issuer[b], day))
     for company, day in fell:
         out[(out == "") & (issuer == company) & (last_day < day)] = "ISSUER_FELL"
-    return out, hold
+    out[(out == "") & _leans_on(m, rise)] = "ISSUER_ROSE"
+    return out, rise
+
+
+def _without_last_trades(m, bonds: np.ndarray) -> pd.DataFrame:
+    """All trades except the last day's trades of these bonds."""
+    last_day = m.trades.groupby("bond_id").day.transform("max")
+    return m.trades[~(np.isin(m.trades.bond_id, np.flatnonzero(bonds)) & (m.trades.day == last_day))]
+
+
+def _leans_on(m, odd: np.ndarray) -> np.ndarray:
+    """Never-traded bonds whose issuer has one of these bonds: their price starts from the issuer's other bonds."""
+    never = ~np.isin(np.arange(len(m.bonds)), m.trades.bond_id)
+    return never & np.isin(m.bonds.issuer_id, m.bonds.issuer_id[odd])
+
+
+def held_lending_spread(m, eng: Engine, rise: np.ndarray) -> np.ndarray:
+    """If any bond's last trade is a doubtful rise: every bond's lending spread as if those trades had never happened (else all NaN).
+    The bond itself then counts as silent since the trade before. The others matter because one bond's trades can move its whole
+    rating group. A normal trade on any later day ends it, and so would the same mistake repeated on another day."""
+    out = np.full(len(m.bonds), np.nan)
+    if rise.any():
+        q = features.build_features(m.bonds, _without_last_trades(m, rise), m.n_days, base_date=m.base_date,
+                                    queries=pd.DataFrame({"day": m.n_days, "bond_id": np.arange(len(m.bonds))}))
+        q = q[q.anchor.notna()]
+        out[q.bond_id] = eng.lending_spread(eng.predict(q), q)
+    return out
+
+
+def unreliable_ratings(m, odd: np.ndarray) -> np.ndarray:
+    """Bonds whose rating group's level rests on at most 3 bonds, one of them with an odd last trade. That one trade could move every
+    price in the group, so none of them gets a value. The level is the median of the last 5 days with any trade in the group."""
+    rating, out = m.bonds.rating.to_numpy(), np.zeros(len(m.bonds), dtype=bool)
+    last_day = m.trades.groupby("bond_id").day.max().reindex(range(len(m.bonds)), fill_value=-1).to_numpy()
+    for r in np.unique(rating[odd]):
+        group = rating == r
+        t = min(m.n_days - 1, last_day[group].max() + features.INDEX_WINDOW - 1)  # later days carry this one forward
+        basis = group & (last_day > t - features.INDEX_WINDOW)
+        out |= group & (basis.sum() <= MIN_COMPARABLES) & (basis & odd).any()
+    return out
 
 
 def count_comparables(m, day: int) -> np.ndarray:
     """For each bond: how many OTHER bonds of its rating traded in the days that set the rating index."""
     traded = np.isin(np.arange(len(m.bonds)), m.trades.bond_id[(m.trades.day >= day - features.INDEX_WINDOW) & (m.trades.day < day)])
     return pd.Series(traded).groupby(m.bonds.rating.to_numpy()).transform("sum").to_numpy() - traded
+
+
+def has_fresh_siblings(m) -> np.ndarray:
+    """Whether at least 2 other bonds of the same issuer traded in the last 120 days: one alone may carry one slip."""
+    last_day = m.trades.groupby("bond_id").day.max().reindex(range(len(m.bonds)), fill_value=-STALE_DAYS - 1).to_numpy()
+    fresh = pd.Series(m.n_days - last_day <= STALE_DAYS)
+    return fresh.groupby(m.bonds.issuer_id.to_numpy()).transform("sum").to_numpy() - fresh.to_numpy() >= 2
 
 
 def evidence_grade(days_silent, has_issuer_bonds, comparables) -> np.ndarray:
@@ -162,11 +220,22 @@ def recent_misses(f: pd.DataFrame, eng: Engine, n_days: int) -> float | None:
 
 def market_alert(misses: float | None) -> str:
     """A whole-market alarm: too many bonds surprise us at once. Ranges widen by themselves but lag a few days, so a
-    person should look. On real trades it fires from 6 March 2020 (COVID) and on 5 of 242 days in 2021-2025."""
+    person should look. On real trades it is on from 5 March 2020 (COVID, the first day tested) and on 5 of 242 days in 2021-2025."""
     if misses is None or misses <= ALARM_SHARE:
         return ""
     return (f"Market alert: {misses:.0%} of trades in the last {ALARM_DAYS} trading days fell outside their 90% range (normal is about 10%). "
             "Prices and lending values may lag the market. Review before lending.")
+
+
+def feed_alert(trades: pd.DataFrame, n_days: int) -> str:
+    """A quiet market and a broken trade feed look the same in the file, so say it instead of calling the market normal:
+    no trade for over a week, or the last week has under a quarter of the usual number (average of the 8 weeks before)."""
+    age = n_days - trades.day
+    week, usual = int((age <= 7).sum()), float(((age > 7) & (age <= 63)).sum()) / 8
+    if week and not (usual >= 20 and week < usual / 4):
+        return ""
+    return (f"Trade data alert: {week} trades in the last 7 days, against about {usual:.0f} in a usual week; the newest is {age.min()} days old. "
+            "Check the data feed before using these values.")
 
 
 def withheld(m) -> np.ndarray:
@@ -194,10 +263,10 @@ def value_market(m, seed: int = 0, c_under: float = 1.0, c_over: float = 5.0) ->
                                 queries=pd.DataFrame({"day": day, "bond_id": np.arange(len(m.bonds))}))
     ok = live & q.anchor.notna().to_numpy()
     comparables = count_comparables(m, day)
-    misses = recent_misses(f, eng, m.n_days)
+    misses, feed = recent_misses(f, eng, m.n_days), feed_alert(m.trades, m.n_days)
     # in a crisis all bonds move together, so many comparables are no comfort: on COVID alert days even STRONG ranges covered 65%
-    grade = "WEAK" if market_alert(misses) else evidence_grade(q.raw_days_since_last, q.issuer_basis.notna(), comparables)
-    warning, hold = last_trade_warnings(m, f, eng)
+    grade = "WEAK" if market_alert(misses) or feed else evidence_grade(q.raw_days_since_last, has_fresh_siblings(m), comparables)
+    warning, rise = last_trade_warnings(m, f, eng)
     out = pd.DataFrame({"bond_id": m.bonds.get("external_id", m.bonds.bond_id), "valuation_date": today,
                         "status": np.where(ok, "OK", np.where(live, "NO_TRADES_IN_RATING", "NOT_LIVE")),
                         "warning": np.where(ok, warning, ""),
@@ -208,9 +277,11 @@ def value_market(m, seed: int = 0, c_under: float = 1.0, c_over: float = 5.0) ->
     lo, hi = eng.intervals(p, rows)[ALPHAS[CONFIDENCE.index(0.9)]]
     ids, days = rows.bond_id.to_numpy(), rows.day.to_numpy()
     lend = eng.lending_spread(p, rows)
-    safe = np.fmax(lend, hold[ids] + rows.index_level.to_numpy())  # fmax ignores NaN = nothing to hold
+    held, from_bp = held_lending_spread(m, eng, rise)[ids], np.where((rise | _leans_on(m, rise))[ids], 0, HOLD_FROM)
+    safe = np.where(held > lend + from_bp, held, lend)  # held is NaN when there is nothing to hold: the comparison is False
     out["lending_held"] = False
     out.loc[ok, "lending_held"] = safe > lend
+    out.loc[out.lending_held & (out.warning == ""), "warning"] = "PEERS_ROSE"
     cols = {"spread_bp": 1e4 * p[0.5].to_numpy(), "price": prices(m, ids, days, p[0.5].to_numpy()),
             "price_low_90": prices(m, ids, days, hi), "price_high_90": prices(m, ids, days, lo),
             "lending_value": prices(m, ids, days, safe)}
@@ -218,10 +289,11 @@ def value_market(m, seed: int = 0, c_under: float = 1.0, c_over: float = 5.0) ->
     for name, v in cols.items():
         out.loc[ok, name] = v
     no_value = withheld(m)
+    no_value[(no_value == "") & unreliable_ratings(m, np.array([w.startswith("CHECK") for w in warning]))] = "RATING_LEVEL_UNRELIABLE"
     stop = ok & (no_value != "")
     out.loc[stop, "status"] = no_value[stop]
     out.loc[stop, [*cols]] = np.nan
     out.loc[stop, ["warning", "evidence"]] = ""
     out.loc[stop, "lending_held"] = False
-    out.attrs["recent_misses"] = misses
+    out.attrs.update(recent_misses=misses, feed_alert=feed)
     return out

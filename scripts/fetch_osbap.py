@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
     db = duckdb.connect()
     db.execute("install httpfs; load httpfs; set preserve_insertion_order=false")
     db.execute(f"""copy (select cusip_id id, trd_exctn_dt::date d, credit_spread s, mod_dur dur, bond_maturity mat,
-        bond_amt_outstanding amt, ff12num ind from read_parquet('{URL}')
+        bond_amt_outstanding amt, ff12num ind, qvolume q from read_parquet('{URL}')
         where trd_exctn_dt >= '2019-01-01' and credit_spread is not null) to '{tmp}/x.parquet'""")
     for name, last in WINDOWS.items():
         end = dt.date.fromisoformat(last)
@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
             group by id having count(*) >= 2 and median(s) between 0 and 0.10 order by md5(id || '1') limit {N_BONDS}""").df()
         db.register("ids", pd.DataFrame({"id": b.id.astype(object), "bond_id": np.arange(len(b))}))
         t = db.execute(f"""select date_diff('day', date '{start}', d) as day, bond_id, round(s * 1e4, 2) spread_bp,
-            round(dur, 2) duration from '{tmp}/x.parquet' join ids using (id) where d between '{start}' and '{end}'
+            round(dur, 2) duration, round(q, 3) volume from '{tmp}/x.parquet' join ids using (id) where d between '{start}' and '{end}'
             order by 1, 2""").df()
         bonds = pd.DataFrame({
             "bond_id": np.arange(len(b)), "issuer_id": pd.factorize(b.id.str[:6])[0],

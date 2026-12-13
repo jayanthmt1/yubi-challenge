@@ -394,3 +394,126 @@ def test_a_bad_events_file_stops_the_run(folder, tmp_path, row, message):
     (tmp_path / "events.csv").write_text(f"issuer_id,date,event\n{row}\n")
     with pytest.raises(ValueError, match=message):
         _value_with(folder, tmp_path, pd.read_csv(folder / "trades.csv"))
+
+
+@pytest.mark.parametrize("keep_last_week, alert", [(1.0, False), (0.1, True), (0.0, True)])
+def test_a_broken_trade_feed_is_not_reported_as_a_calm_market(folder, tmp_path, keep_last_week, alert):
+    t = pd.read_csv(folder / "trades.csv")
+    end = pd.Timestamp(pd.read_csv(folder / "curve.csv").date.max())
+    recent = (end - pd.to_datetime(t.date)).dt.days <= 7
+    out = _value_with(folder, tmp_path, t[~recent | (np.random.default_rng(0).random(len(t)) < keep_last_week)])
+    assert bool(out.attrs["feed_alert"]) == alert
+    assert (out.evidence[out.status == "OK"] == "WEAK").all() == alert
+    assert ("Trade data alert" in page.render(out.reset_index(), 1.0, 5.0)) == alert
+
+
+# ---- cases found by an independent review of the features above
+def test_one_odd_trade_cannot_move_a_whole_quiet_rating_group(folder, tmp_path):
+    b = pd.read_csv(folder / "bonds.csv").set_index("bond_id")
+    t, _, newest, last_day = _busiest_issuer(folder)
+    group = b.index[b.rating == b.rating[t.bond_id[newest]]]
+    t = t[~(t.bond_id.isin(group) & (t.date >= str((pd.Timestamp(last_day) - pd.Timedelta(days=12)).date())) & (t.index != newest))]
+    calm = _value_with(folder, tmp_path, t)
+    t.loc[newest, "clean_price"] *= 1.08
+    odd = _value_with(folder, tmp_path, t)
+    ids = [str(i) for i in group]
+    assert (calm.status[ids] == "OK").all() and (odd.status[ids] == "RATING_LEVEL_UNRELIABLE").all() and odd.price[ids].isna().all()
+    assert (odd.status.drop(ids) == "OK").all()
+
+
+def test_a_held_lending_value_is_never_above_the_one_without_the_odd_trade(folder, tmp_path):
+    """An odd rise long ago, then silence: the bond must not be treated as fresh because of a trade we doubt."""
+    t, _, newest, last_day = _busiest_issuer(folder)
+    bond = t.bond_id[newest]
+    old = str((pd.Timestamp(last_day) - pd.Timedelta(days=20)).date())
+    t = t[~((t.bond_id == bond) & (t.date >= old))]
+    silent = _value_with(folder, tmp_path, t)
+    row = t[t.bond_id == bond].tail(1)
+    odd = _value_with(folder, tmp_path, pd.concat([t, row.assign(date=old, clean_price=row.clean_price * 1.08)]))
+    assert odd.lending_held[str(bond)] and odd.lending_value[str(bond)] <= silent.lending_value[str(bond)] + 0.02
+
+
+def test_never_traded_bond_is_protected_from_its_issuers_odd_rise_and_weak_if_they_are_all_stale(folder, tmp_path):
+    t, family, newest, last_day = _busiest_issuer(folder)
+    never = family.bond_id[family.index != newest].iloc[0]
+    t = t[t.bond_id != never]
+    calm = _value_with(folder, tmp_path, t)
+    t.loc[newest, "clean_price"] *= 1.08
+    odd = _value_with(folder, tmp_path, t)
+    assert calm.evidence[str(never)] == "FAIR" and odd.warning[str(never)] == "ISSUER_ROSE" and odd.lending_held[str(never)]
+    assert odd.lending_value[str(never)] == pytest.approx(calm.lending_value[str(never)], abs=0.5)
+    m = data_io.load_market(folder)
+    i = m.bonds.index[m.bonds.external_id == str(never)][0]
+    mates = m.bonds.issuer_id == m.bonds.issuer_id[i]
+    m.n_days = int(m.trades.day[m.trades.bond_id.isin(m.bonds.index[mates])].max()) + engine.STALE_DAYS + 1
+    assert not engine.has_fresh_siblings(m)[i]
+
+
+def test_corrupting_future_trades_changes_no_earlier_range(small_market):
+    """The whole path, daily adjustment included, not only the features."""
+    m, cut, got = small_market, 74, []
+    for factor in (1.0, 3.0):
+        t = m.trades.copy()
+        t.loc[t.day >= cut, "observed_spread"] *= factor
+        f = features.build_features(m.bonds, t, m.n_days)
+        eng = engine.fit(f, m.n_days, 1 / 6, seed=0)
+        x = f[f.anchor.notna() & (f.day < cut) & (f.day >= engine.split_days(m.n_days)["t2"])]
+        p = eng.predict(x)
+        got.append(np.column_stack([*eng.intervals(p, x)[0.1], eng.lending_spread(p, x)]))
+    assert len(got[0]) > 20 and np.array_equal(*got)
+
+
+def test_a_small_odd_trade_is_named_in_the_warning_and_sizes_never_change_a_number(folder, tmp_path):
+    t, _, newest, _ = _busiest_issuer(folder)
+    t.loc[newest, "clean_price"] *= 0.92
+    t = t[~((t.bond_id == t.bond_id[newest]) & (t.date == t.date[newest]) & (t.index != newest))]
+    bond, plain = str(t.bond_id[newest]), _value_with(folder, tmp_path, t)
+    usual = _value_with(folder, tmp_path, t.assign(size_cr=10.0))
+    small = _value_with(folder, tmp_path, t.assign(size_cr=np.where(t.index == newest, 1.0, 10.0)))
+    blank = _value_with(folder, tmp_path, t.assign(size_cr=""))
+    assert small.warning[bond] == plain.warning[bond] + "_SMALL_SIZE" and usual.warning[bond] == blank.warning[bond] == plain.warning[bond]
+    pd.testing.assert_frame_equal(small.drop(columns="warning"), plain.drop(columns="warning"))
+    with pytest.raises(ValueError, match="trades.csv line 2: bad size_cr"):
+        _value_with(folder, tmp_path, t.assign(size_cr="big"))
+
+
+def test_repeated_odd_prints_in_one_bond_cannot_lift_the_lending_value_of_its_rating_group(folder, tmp_path):
+    """4 bonds trade, so the group level is usable, but 4 prints of one odd price outvote the other 3 bonds in its median."""
+    b = pd.read_csv(folder / "bonds.csv").set_index("bond_id")
+    t, _, _, last_day = _busiest_issuer(folder)
+    end = pd.Timestamp(last_day)
+    back, rating = (end - pd.to_datetime(t.date)).dt.days, t.bond_id.map(b.rating)
+    r = rating[back <= 5].value_counts().index[0]
+    few = t[(rating == r) & (back <= 5)].drop_duplicates("bond_id").head(4)
+    t = t[~((rating == r) & (back <= 5)) | t.index.isin(few.index)]
+    row = t.loc[[few.index[-1]]].assign(date=str((end - pd.Timedelta(days=1)).date()))
+    calm = _value_with(folder, tmp_path, pd.concat([t, row]))
+    odd = _value_with(folder, tmp_path, pd.concat([t, *[row.assign(clean_price=row.clean_price * 1.08)] * 4]))
+    both = (calm.status == "OK") & (odd.status == "OK")
+    rose = both & (odd.price > calm.price + 1)
+    rose[str(row.bond_id.iloc[0])] = False
+    assert rose.sum() >= 5  # the scene works: other bonds' prices did move
+    assert (odd.lending_value - calm.lending_value)[both].max() < 1
+    assert odd.lending_held[rose].all() and (odd.warning[rose] != "").all()
+
+
+def test_small_size_needs_a_size_on_the_last_day_and_sizes_must_be_positive(folder, tmp_path):
+    t = pd.DataFrame({"bond_id": [1, 1, 1, 2, 2], "day": [1, 2, 3, 1, 2], "size_cr": [10.0, 1.0, np.nan, 10.0, 1.0]})
+    assert engine._small_last_day(t) == {2}
+    with pytest.raises(ValueError, match="trades.csv line 2: size_cr must be positive"):
+        _value_with(folder, tmp_path, pd.read_csv(folder / "trades.csv").assign(size_cr=-5))
+
+
+def test_absurd_cost_ratio_is_a_clear_error(folder):
+    with pytest.raises(ValueError, match="cost ratio must be between"):
+        engine.value_market(data_io.load_market(folder), c_over=1e8)
+
+
+def test_trades_after_a_default_do_not_move_other_bonds(folder, tmp_path):
+    t, family, newest, last_day = _busiest_issuer(folder)
+    b = pd.read_csv(folder / "bonds.csv")
+    issuer = b.issuer_id[b.bond_id == t.bond_id[newest]].iloc[0]
+    when = str((pd.Timestamp(last_day) - pd.Timedelta(days=6)).date())
+    (tmp_path / "events.csv").write_text(f"issuer_id,date,event\n{issuer},{when},DEFAULT\n")
+    mine = t.bond_id.isin(b.bond_id[b.issuer_id == issuer]) & (t.date >= when)
+    pd.testing.assert_frame_equal(_value_with(folder, tmp_path, t.assign(clean_price=t.clean_price * np.where(mine, 0.9, 1.0))), _value_with(folder, tmp_path, t))

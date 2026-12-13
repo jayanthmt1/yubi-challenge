@@ -9,4 +9,4 @@ Dickerson, Robotti and Rossetti (2026), *The Corporate Bond Factor Replication C
 licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The authors do not endorse this project.
 
 **Changes made:** columns and dates selected, bonds sampled, spreads rounded to 0.01 bp, CUSIPs replaced by numbers, bonds
-grouped by their spread level in the 120 days before each window. Rebuild with `uv run scripts/fetch_osbap.py`.
+grouped by their spread level in the 120 days before each window. `volume` is the source's `qvolume`, the par amount traded that day. Rebuild with `uv run scripts/fetch_osbap.py`.

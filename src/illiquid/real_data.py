@@ -86,7 +86,7 @@ def run(folder, c_under: float = 1.0, c_over: float = 5.0) -> dict:
 def render(res: dict) -> str:
     L = ["# Real trades: US corporate bonds (OSBAP, CC BY 4.0)\n\nErrors and widths in bp, loss per 100 face. Each forecast is made the day before the trade.\n"]
     for w, groups in res.items():
-        L.append(f"\n## {w}\n\n| days silent | trades | bonds | error: model | last trade | last trade + peers | 90% covers | frozen | width | loss: lending value | last trade + same haircut | model | last trade |\n" + "|---" * 13 + "|\n")
+        L.append(f"\n## {'average of all windows, COVID included' if w == 'average' else w}\n\n| days silent | trades | bonds | error: model | last trade | last trade + peers | 90% covers | frozen | width | loss: lending value | last trade + same haircut | model | last trade |\n" + "|---" * 13 + "|\n")
         for g, s in groups.items():
             L.append(f"| {g} | {s['trades']:.0f} | {s['bonds']:.0f} | {s['error_model']:.1f} | {s['error_last_trade']:.1f} | {s['error_last_trade_peers']:.1f} | "
                      f"{s['coverage']:.1%} | {s['coverage_frozen']:.1%} | {s['width']:.0f} | {s['loss_lend']:.2f} | {s['loss_last_trade_haircut']:.2f} | {s['loss_model']:.2f} | {s['loss_last_trade']:.2f} |\n")
